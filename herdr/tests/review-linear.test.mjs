@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { isLinkback, linearIssues } from "../mods/gitlab-review/linear.js";
+import { isLinkback, linearIssues } from "../mods/review/linear.js";
 
 const bot = (id, title) => ({ system: false, body: `<!-- linear-linkback -->\n<details>\n<summary><a href="https://linear.app/team/issue/${id}/some-slug">${id} ${title}</a></summary>\n<p>text</p>\n</details>` });
 const human = { system: false, body: "looks good, see https://linear.app/team/issue/ABC-9" };

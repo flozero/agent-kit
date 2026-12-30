@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const COPIES = ["linear", "gitlab-review", "sentry", "http"].map((m) => join(here, "../mods", m, "kbd.js"));
+const COPIES = ["linear", "review", "sentry", "http"].map((m) => join(here, "../mods", m, "kbd.js"));
 const { keyLabels } = await import(COPIES[0]);
 
 test("every mod carries the same kbd.js", () => {

@@ -17,7 +17,7 @@ Made on top of: `configurable-agent`.
   (`linear://…`; on Linux, the browser).
 - Shared state `statusbar.context`: `{ [repository root]: { branch, fetchedAt, gitlab: { host, project, me }, mr, issue } }`,
   written only when the entry changed (or once a minute), entries older than a day dropped.
-  gitlab-review uses it when it is under 2 minutes old for the same branch,
+  review uses it when it is under 2 minutes old for the same branch,
   and call GitLab themselves otherwise.
 - `my-main` replaces the 8px `work-bottom` spacer under the terminals with a 28px `status`
   block showing `my-workspace-status` (Herdr's sheet layout has no footer).

@@ -1,0 +1,13 @@
+{
+  "global": {
+    "cmd-shift-g": "mod.open:review-open",
+    "ctrl-alt-g": "mod.open:review-open",
+    "cmd-g": "mod.open:review-current",
+    "ctrl-shift-g": "mod.open:review-current"
+  },
+  "mod:review": {
+    "alt-enter": "review.ask",
+    "cmd-r": "review.refresh",
+    "ctrl-r": "review.refresh"
+  }
+}

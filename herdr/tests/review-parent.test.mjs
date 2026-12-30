@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parentKey, parentChoices, defaultParent } from "../mods/gitlab-review/parent.js";
+import { parentKey, parentChoices, defaultParent } from "../mods/review/parent.js";
 
 const main = "/home/user/dev/app";
 const sp = [

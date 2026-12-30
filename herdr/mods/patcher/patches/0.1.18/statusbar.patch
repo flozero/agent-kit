@@ -291,7 +291,7 @@ diff -ruN a/mods/workspace-status/main.js b/mods/workspace-status/main.js
 +        .when(mr.draft, el => el.child(div().child("draft")))
 +        .when(Boolean(mr.pipeline), el => el.child(div().text_color(pipeColor[mr.pipeline.status] ?? t.dim).child(`● ${mr.pipeline.status}`)))
 +        .when(mr.openThreads > 0, el => el.child(div().child(`${mr.openThreads} thread${mr.openThreads > 1 ? "s" : ""}`))),
-+        () => this.openTab(`Review · ${base(root)}`, "gitlab-review", { cwd: root, local: true }))))
++        () => this.openTab(`Review · ${base(root)}`, "review", { cwd: root, local: true }))))
 +      .when(Boolean(issue), el => el.child(this.link(t, "sb-issue", h_flex().gap(6).items_center()
 +        .child(div().text_color(t.foreground).child(issue.id))
 +        .when(Boolean(issue.state), el => el.child(div().child(issue.state))),

@@ -51,8 +51,8 @@ export function agentLabel(app) {
   return AGENTS[name] ?? (name ? name[0].toUpperCase() + name.slice(1) : "the agent");
 }
 
-export function threadsMessage({ iid, branch }, threads, files) {
-  const head = `Reviewers left ${threads.length} thread${threads.length > 1 ? "s" : ""} on merge request !${iid}${branch ? ` (${branch})` : ""}. Address each one in this checkout, then tell me what you changed and what to answer.`;
+export function threadsMessage({ name, branch }, threads, files) {
+  const head = `Reviewers left ${threads.length} thread${threads.length > 1 ? "s" : ""} on ${name}${branch ? ` (${branch})` : ""}. Address each one in this checkout, then tell me what you changed and what to answer.`;
   const parts = threads.map((x, i) => {
     const notes = (x.notes ?? []).filter((n) => !n.system);
     const p = notes[0]?.position;
@@ -127,9 +127,9 @@ export async function commitDiff(exec, top, sha) {
   return splitGitDiff(r.stdout);
 }
 
-export function draftsQuestion({ iid }, drafts, files, threads = []) {
+export function draftsQuestion({ name }, drafts, files, threads = []) {
   const notes = drafts.map((x) => ({ id: x.id, note: x.note, position: x.position && (x.position.new_line != null || x.position.old_line != null) ? x.position : null,
     ...(x.discussion_id ? { discussionId: x.discussion_id } : {}) }));
   const body = reviewMessage({ branch: null, base: null }, notes, files, threads).split("\n\n").slice(1).join("\n\n");
-  return `Here is my pending review of merge request !${iid}: ${drafts.length} comment${drafts.length > 1 ? "s" : ""}, not submitted yet. For each one, tell me if it is right, clear and worth posting, and what I missed in the merge request. Don't post anything.\n\n${body}`;
+  return `Here is my pending review of ${name}: ${drafts.length} comment${drafts.length > 1 ? "s" : ""}, not submitted yet. For each one, tell me if it is right, clear and worth posting, and what I missed. Don't post anything.\n\n${body}`;
 }

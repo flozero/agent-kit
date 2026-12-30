@@ -1,4 +1,4 @@
-// The shortcuts window's search. The same file is in code, linear, sentry and gitlab-review (tests/shortcuts.test.mjs).
+// The shortcuts window's search. The same file is in code, linear, sentry and review (tests/shortcuts.test.mjs).
 // A row is [key, label]. Every word typed must be in the row; case and accents don't count, and the key's
 // symbols are also searched as words ("cmd r" finds ⌘R, "enter" finds ↵). Rows whose key is what was typed come first.
 

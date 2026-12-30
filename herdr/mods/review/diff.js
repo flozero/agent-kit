@@ -55,9 +55,9 @@ export function expandGap(rows, at, how, lines, step = 20) {
 }
 
 export function onRow(position, file, row) {
-  if (!position || row.kind === "hunk") return false;
+  if (!position || position.outdated || row.kind === "hunk") return false;
   if (position.new_line) return position.new_path === file.new_path && row.new === position.new_line;
-  return position.old_path === file.old_path && row.kind === "del" && row.old === position.old_line;
+  return (position.old_path === file.old_path || position.new_path === file.new_path) && row.kind === "del" && row.old === position.old_line;
 }
 
 export function excerpt(rows, index, around = 4) {

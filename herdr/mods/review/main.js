@@ -3,12 +3,12 @@ import { v_flex, h_flex, InputState, Input, TextareaState, Textarea, TextView, P
 import { theme, props, closeOverlay, run, focused, panes, spaces, terminals, hc, exec, nextCommand, appHome, home, knownAgents, shared, setShared, settings, window as appWindow } from "herdr";
 import * as fs from "fs/promises";
 import { createHash } from "crypto";
-import * as gl from "./gitlab.js";
-import { parseDiff, onRow, excerpt, position, splitRows, splitGitDiff, gapAt, expandGap } from "./diff.js";
-import { splitDetails, gitlabLinks } from "./md.js";
+import { forgeOf, gitlab } from "./forge.js";
+import { writePrivate } from "./cli.js";
+import { parseDiff, onRow, excerpt, position, splitRows, gapAt, expandGap } from "./diff.js";
+import { splitDetails, gitlabLinks, githubLinks } from "./md.js";
 import { reviewMessage, threadsMessage, branchDiff, commitDiff, worktreeStamp, draftsQuestion } from "./local.js";
 import { fetchRules, matchRules } from "./rules.js";
-import { editPoint, mentionAt, rankPeople, insertMention } from "./mention.js";
 import { branchCheckout, installedEditors, openFileIn, openIn, worktreeSetup } from "./editor.js";
 import { agentArgv, agentName } from "./agent.js";
 import { keyLabels } from "./kbd.js";
@@ -17,13 +17,13 @@ import { parentKey, parentChoices, defaultParent } from "./parent.js";
 import { filterShortcuts } from "./shortcuts.js";
 import { isLinkback, linearIssues } from "./linear.js";
 
-
 const MONO = "JetBrains Mono";
 const MAX_ROWS = 4000;
 const FILES_W = 280;
 const SIDEBAR_W = 270;
 const STACK_DEPTH = 20;
 const STACK_EVERY = 60000;
+// GitLab says it in the title too.
 const DRAFT_PREFIX = /^\s*(\[draft\]|\(draft\)|draft:|draft\s-\s|draft\s)\s*/i;
 let ROW_SEQ = 0;
 const rowId = (row) => { if (row.id === undefined) row.id = ++ROW_SEQ; return row.id; };
@@ -43,14 +43,12 @@ const THREADS_EVERY = 60000;
 const CALL_LIMIT = 90000;
 // As on GitLab: the overview (description, threads, pending comments) and the changes (with their threads on the lines).
 const TABS = ["description", "changes"];
-const ICON = "mods/gitlab-review/icons";
+const ICON = "mods/review/icons";
 // The agents' colors, when Herdr's program table has none.
 const AGENT_COLOR = { claude: "#D97757", codex: "#10A37F", gemini: "#4285F4", opencode: "#A78BFA", cursor: "#38BDF8", aider: "#22C55E", amp: "#F472B6", other: "#60A5FA" };
-const LIST_TABS = ["review", "authored", "merged", "ignored"];
-const LIST_LABEL = { review: "To review", authored: "Authored", merged: "Recent merged", ignored: "Ignored" };
-const OLD_TABS = { mine: "authored", person: "authored" };
-const cacheDir = () => `${appHome()}/mods/gitlab-review/.cache`;
-const ignoredFile = () => `${cacheDir()}/ignored.json`;
+const LIST_TABS = ["review", "authored"];
+const LIST_LABEL = { review: "To review", authored: "Authored" };
+const cacheDir = () => `${appHome()}/mods/review/.cache`;
 const seenFile = () => `${cacheDir()}/seen.json`;
 const viewedFile = () => `${cacheDir()}/viewed.json`;
 const HASHED = new Map();
@@ -76,7 +74,6 @@ const stop = (_e, cx) => cx.stop_propagation();
 const SHORTCUTS_MAX_H = 380;
 let platform;
 const kbd = (text) => keyLabels(text, (platform ??= appWindow()?.platform));
-const safeBranch = (b) => (/^[\w./-]+$/.test(String(b ?? "")) ? b : "<the source branch from glab mr view>");
 
 function ago(iso) {
   const m = Math.max(0, Math.floor((Date.now() - Date.parse(iso ?? "")) / 60000));
@@ -96,9 +93,6 @@ const isResolved = (x) => {
   const first = humanNotes(x)[0];
   return Boolean(first?.resolvable) && x.notes.every((n) => !n.resolvable || n.resolved);
 };
-const SUGGESTION = /```suggestion(?::-(\d+)\+(\d+))?[^\n]*\n([\s\S]*?)\n?```/;
-const REACTIONS = [["thumbsup", "👍"], ["thumbsdown", "👎"], ["eyes", "👀"], ["tada", "🎉"], ["heart", "❤️"], ["rocket", "🚀"]];
-const REVIEWED_STATES = new Set(["APPROVED", "REQUESTED_CHANGES", "REVIEWED", "UNAPPROVED"]);
 const AVATAR_COLORS = ["#5e6ad2", "#26b5ce", "#4cb782", "#f2c94c", "#f2994a", "#eb5757", "#bb87fc", "#95a2b3"];
 const initials = (name) => String(name ?? "?").split(/[\s._-]+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join("") || "?";
 const avatarColor = (name) => AVATAR_COLORS[[...String(name ?? "")].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7) % AVATAR_COLORS.length];
@@ -124,7 +118,7 @@ function repliesTo(threads, me, since) {
 }
 const has = (text, q) => String(text ?? "").toLowerCase().includes(q);
 
-export default class GitlabReview extends View {
+export default class Review extends View {
   init(_props, cx) {
     this.focusUntil = Date.now() + 2000;
     this.handle = cx.focus_handle();
@@ -141,17 +135,16 @@ export default class GitlabReview extends View {
     this.fixer = null;
     this.notes = [];
     this.config = {};
-    this.ignored = {};
+    this.forge = gitlab;
     this.seen = {};
     this.viewed = {};
     this.mine = {};
     this.replied = {};
-    this.merged = null;
     this.rules = null;
     this.rulesError = null;
     this.sources = new Map();
     this.expanding = false;
-    this.anchor = null;
+
     this.top = null;
     this.project = null;
     this.user = null;
@@ -186,12 +179,6 @@ export default class GitlabReview extends View {
     this.draft.on("submit", (e, cx) => { if (e?.secondary) this.addToReview(cx); });
     this.draft.on("focus", (_e, cx) => { this.composing = true; cx.notify(); });
     this.draft.on("blur", (_e, cx) => { this.composing = false; cx.notify(); });
-    this.descDraft = TextareaState.new({ rows: 12 });
-    this.descDraft.set_auto_grow(10, 40);
-    this.descDraft.on("change", (_e, cx) => { this.trackMention(cx); cx.notify(); });
-    this.descDraft.on("submit", (e, cx) => { if (e?.secondary) this.saveDescription(cx); });
-    this.descDraft.on("focus", (_e, cx) => { this.descFocused = true; cx.notify(); });
-    this.descDraft.on("blur", (_e, cx) => { this.descFocused = false; cx.timer.after(200, (cx) => { if (!this.descFocused) { this.mention = null; cx.notify(); } }); cx.notify(); });
     this.openDetails = new Set();
     this.query = "";
     this.searchOpen = false;
@@ -199,8 +186,7 @@ export default class GitlabReview extends View {
     this.search = InputState.new({ placeholder: "Search what's loaded…" });
     this.search.on("change", (_e, cx) => {
       if (this.search.value() === this.query) return;
-      this.query = this.search.value(); this.sel = 0; this.anchor = null;
-      if (this.q() && this.merged === null && this.user) cx.spawn(async (cx) => this.loadMerged(cx));
+      this.query = this.search.value(); this.sel = 0;
       cx.notify();
     });
     this.search.on("submit", (_e, cx) => { if (this.iid && this.q()) this.refsOpen = true; this.handle.focus(); cx.notify(); });
@@ -210,7 +196,7 @@ export default class GitlabReview extends View {
     this.search.on("blur", (_e, cx) => { this.searchFocused = false; cx.notify(); });
     this.peopleInput = InputState.new({ placeholder: "Search people" });
     this.peopleInput.on("change", (_e, cx) => this.searchPeople(cx));
-    this.peopleInput.on("submit", (_e, cx) => { const list = this.peopleChoices(); const u = list[Math.min(this.peoplePick?.sel ?? 0, list.length - 1)]; if (u) this.choosePerson(this.peoplePick.kind, u, cx); });
+    this.peopleInput.on("submit", (_e, cx) => { const list = this.peopleChoices(); const u = list[Math.min(this.peoplePick?.sel ?? 0, list.length - 1)]; if (u) this.pickAuthor(u, cx); });
     this.peopleInput.on("focus", (_e, cx) => { this.peopleFocused = true; cx.notify(); });
     this.peopleInput.on("blur", (_e, cx) => { this.peopleFocused = false; cx.notify(); });
     this.peoplePick = null;
@@ -219,18 +205,12 @@ export default class GitlabReview extends View {
     this.jobFind.on("submit", (_e, cx) => { const j = this.stageJobs()[0]; if (j) { this.stageMenu = null; this.handle.focus(); this.openLink(this.jobUrl(j), cx); } });
     this.jobFind.on("focus", (_e, cx) => { this.jobFindFocused = true; cx.notify(); });
     this.jobFind.on("blur", (_e, cx) => { this.jobFindFocused = false; cx.notify(); });
-    this.titleEdit = null;
-    this.titleInput = InputState.new({ placeholder: "Title" });
-    this.titleInput.on("submit", (_e, cx) => this.saveTitle(cx));
-    this.titleInput.on("focus", (_e, cx) => { this.titleFocused = true; cx.notify(); });
-    this.titleInput.on("blur", (_e, cx) => { this.titleFocused = false; cx.notify(); });
     this.noteEdit = null;
     this.noteDraft = TextareaState.new({ rows: 3 });
     this.noteDraft.set_auto_grow(3, 16);
     this.noteDraft.on("submit", (e, cx) => { if (e?.secondary) this.saveNote(cx); });
     this.noteDraft.on("focus", (_e, cx) => { this.noteFocused = true; cx.notify(); });
     this.noteDraft.on("blur", (_e, cx) => { this.noteFocused = false; cx.notify(); });
-    this.reactPick = null;
     this.askedAt = 0;
     this.editors = null;
     this.editor = null;
@@ -255,19 +235,19 @@ export default class GitlabReview extends View {
   }
 
   keepFocus() {
-    if (props()?.overlay || this.shortcuts || this.composing || this.searchFocused || this.descFocused || this.peopleFocused || this.titleFocused || this.noteFocused || this.jobFindFocused) return;
+    if (props()?.overlay || this.shortcuts || this.composing || this.searchFocused || this.peopleFocused || this.noteFocused || this.jobFindFocused) return;
     const f = focused();
     const pane = f?.pane ? panes().find((p) => p.pane === f.pane) : null;
     const was = this.lastPane;
     this.lastPane = pane?.pane ?? null;
     if (this.handle.is_focused()) {
-      if (pane?.mod === "gitlab-review") this.myPane = pane.pane;
+      if (pane?.mod === "review") this.myPane = pane.pane;
       return;
     }
-    const all = panes().filter((p) => p.mod === "gitlab-review");
+    const all = panes().filter((p) => p.mod === "review");
     const own = this.myPane ?? (all.length === 1 ? all[0].pane : null);
     if (own && pane?.pane === own && was !== own) this.focusUntil = Date.now() + 1500;
-    const target = own ?? (pane?.mod === "gitlab-review" ? pane.pane : null);
+    const target = own ?? (pane?.mod === "review" ? pane.pane : null);
     if (target && pane?.pane === target && Date.now() < (this.focusUntil ?? 0)) this.handle.focus();
   }
 
@@ -288,27 +268,23 @@ export default class GitlabReview extends View {
   }
 
   matches(m, q) {
-    return [`!${m.iid}`, m.title, m.author?.username, m.source_branch].some((x) => has(x, q));
+    return [`${this.forge.info.sign}${m.iid}`, m.title, m.author?.username, m.source_branch].some((x) => has(x, q));
   }
 
   // The list a filter reads, for me or for the person picked: null while it isn't loaded.
   source(tab) {
-    const kind = tab === "ignored" ? "review" : tab;
-    if (this.someone) return this.theirs[kind] ?? null;
-    return kind === "review" ? this.mrs : kind === "authored" ? this.authored : this.merged;
+    if (this.someone) return this.theirs[tab] ?? null;
+    return tab === "review" ? this.mrs : this.authored;
   }
 
   rowsOf(tab) {
     const q = this.q();
     const list = (this.source(tab) ?? []).filter((m) => !q || this.matches(m, q));
-    if (tab === "authored") return this.tree(list.map((m) => ({ m, ignored: false, own: true })));
-    if (tab === "merged") return this.tree(list.map((m) => ({ m, ignored: false, merged: true })));
-    if (tab === "ignored") return this.tree(list.filter((m) => this.ignored[m.iid]).map((m) => ({ m, ignored: true })));
-    const live = list.filter((m) => !this.ignored[m.iid]);
-    if (this.someone) return this.tree(live.map((m) => ({ m, ignored: false })));
+    if (tab === "authored") return this.tree(list.map((m) => ({ m, own: true })));
+    if (this.someone) return this.tree(list.map((m) => ({ m })));
     return [
-      ...this.tree(live.filter((m) => this.replied[m.iid]).map((m) => ({ m, ignored: false, replied: true }))),
-      ...this.tree(live.filter((m) => !this.replied[m.iid]).map((m) => ({ m, ignored: false }))),
+      ...this.tree(list.filter((m) => this.replied[m.iid]).map((m) => ({ m, replied: true }))),
+      ...this.tree(list.filter((m) => !this.replied[m.iid]).map((m) => ({ m }))),
     ];
   }
 
@@ -320,7 +296,7 @@ export default class GitlabReview extends View {
     if (!iids.length || !this.project) return;
     const pages = [];
     for (let i = 0; i < iids.length; i += 100) pages.push(iids.slice(i, i + 100));
-    const found = await Promise.all(pages.map((page) => this.call(cx, `health:${page[0]}`, () => gl.mrStatus(this.top, this.project.path_with_namespace, page))));
+    const found = await Promise.all(pages.map((page) => this.call(cx, `health:${page[0]}`, () => this.forge.mrStatus(this.top, this.project.path_with_namespace, page))));
     this.health = Object.assign({ ...this.health }, ...found.filter(Boolean));
     cx.notify();
   }
@@ -331,7 +307,7 @@ export default class GitlabReview extends View {
     if (folded) this.folded.add(iid); else this.folded.delete(iid);
     const at = this.listed().findIndex((x) => x.m.iid === iid);
     if (at >= 0) this.sel = at;
-    this.anchor = null;
+
     cx.notify();
   }
 
@@ -341,29 +317,18 @@ export default class GitlabReview extends View {
     if (!x) return;
     if (x.kids && x.folded === !open) { this.toggleFold(x.m.iid, cx, open); return; }
     if (!open && x.depth > 0) {
-      for (let i = this.sel - 1; i >= 0; i--) if (rows[i].depth < x.depth) { this.sel = i; this.anchor = null; cx.notify(); return; }
+      for (let i = this.sel - 1; i >= 0; i--) if (rows[i].depth < x.depth) { this.sel = i; cx.notify(); return; }
     }
   }
 
   listed() { return this.rowsOf(this.listTab); }
 
-  async loadMerged(cx) {
-    if (this.loading.has("merged")) return;
-    const merged = await this.call(cx, "merged", () => gl.merged(this.top, this.user.username));
-    if (!merged) return;
-    this.merged = merged;
-    cx.spawn(async (cx) => this.loadHealth(cx, merged));
-    const mine = await this.call(cx, "summary-merged", () => gl.reviewSummary(this.top, this.project.path_with_namespace, merged.map((m) => m.iid), this.user.username));
-    if (mine) this.mine = { ...mine, ...this.mine };
-    cx.notify();
-  }
-
-  // One list of the person picked: to review, authored or merged.
+  // One list of the person picked: to review or authored.
   async loadTheirs(cx, kind) {
     const who = this.someone?.username;
     const label = `their-${kind}`;
     if (!who || !this.user || this.loading.has(label)) return;
-    const fetch = { review: gl.reviewing, authored: gl.authored, merged: gl.merged }[kind];
+    const fetch = { review: this.forge.reviewing, authored: this.forge.authored }[kind];
     const list = await this.call(cx, label, () => fetch(this.top, who));
     if (!list || this.someone?.username !== who) return;
     this.theirs = { ...this.theirs, [kind]: list };
@@ -374,9 +339,7 @@ export default class GitlabReview extends View {
 
   // Loads what the current filter shows if it isn't there yet.
   ensureList(cx) {
-    if (!this.user || this.source(this.listTab) !== null) return;
-    if (this.someone) cx.spawn(async (cx) => this.loadTheirs(cx, this.listTab === "ignored" ? "review" : this.listTab));
-    else cx.spawn(async (cx) => this.loadMerged(cx));
+    if (this.user && this.source(this.listTab) === null) cx.spawn(async (cx) => this.loadTheirs(cx, this.listTab));
   }
 
   pickAuthor(u, cx) {
@@ -386,19 +349,9 @@ export default class GitlabReview extends View {
     this.someone = who;
     this.theirs = {};
     this.sel = 0;
-    this.anchor = null;
+
     this.ensureList(cx);
     cx.notify();
-  }
-
-  choosePerson(kind, u, cx) {
-    if (kind === "author") this.pickAuthor(u, cx);
-    else if (kind === "labels") this.toggleLabel(u, cx);
-    else this.togglePerson(kind, u, cx);
-  }
-
-  toggleMerged(cx) {
-    this.setListTab(this.listTab === "merged" ? "review" : "merged", cx);
   }
 
   async loadEditors(cx) {
@@ -409,8 +362,7 @@ export default class GitlabReview extends View {
     this.editors = found;
     this.editor = found.includes(saved.app) ? saved.app : null;
     this.split = Boolean(prefs.split);
-    const tab = OLD_TABS[prefs.listTab] ?? prefs.listTab;
-    if (LIST_TABS.includes(tab)) this.listTab = tab;
+    if (LIST_TABS.includes(prefs.listTab)) this.listTab = prefs.listTab;
     this.ensureList(cx);
     cx.notify();
   }
@@ -435,7 +387,7 @@ export default class GitlabReview extends View {
     if (!LIST_TABS.includes(tab)) return;
     this.listTab = tab;
     this.sel = 0;
-    this.anchor = null;
+
     this.ensureList(cx);
     this.savePrefs(cx);
     cx.notify();
@@ -448,7 +400,7 @@ export default class GitlabReview extends View {
       .child(div().w(1).h(18).mx(2).bg(t.border))
       .children(LIST_TABS.map((tab, n) => {
         const on = this.listTab === tab;
-        const count = this.source(tab) === null ? (tab === "merged" ? "last 30" : "…") : String(this.rowsOf(tab).length);
+        const count = this.source(tab) === null ? "…" : String(this.rowsOf(tab).length);
         return h_flex().id(`lt-${tab}`).h(24).px(10).gap(6).items_center().rounded(12).border_1().text_size(12).cursor_pointer()
           .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.popover).text_color(on ? t.foreground : t.muted)
           .on_mouse_down("left", stop).on_click((_e, cx) => this.setListTab(tab, cx))
@@ -458,12 +410,12 @@ export default class GitlabReview extends View {
 
   // Whose merge requests the list shows: me by default.
   whoButton(t) {
-    const open = this.peoplePick?.kind === "author" && !this.iid;
+    const open = Boolean(this.peoplePick);
     const name = this.someone?.name ?? this.user?.name ?? "Me";
     return h_flex().id("who").h(28).px(10).gap(6).flex_none().items_center().rounded(8).border_1()
       .border_color(open || this.someone ? t.accent : t.border).bg(open ? t.selected : t.background).cursor_pointer()
       .hover((s) => s.bg(t.hover)).on_mouse_down("left", stop)
-      .on_click((_e, cx) => this.openPeople("author", cx))
+      .on_click((_e, cx) => this.openPeople(cx))
       .child(svg(`${ICON}/person.svg`).size(14).flex_none().text_color(this.someone ? t.accent : t.muted))
       .child(div().max_w(180).truncate().text_size(12).child(this.someone ? name : `${name} (me)`))
       .child(div().text_size(10).text_color(t.dim).child("▾"));
@@ -491,14 +443,14 @@ export default class GitlabReview extends View {
         }
         const name = `Review · ${path.split("/").pop()}`;
         for (const space of spaces()) {
-          const tab = space.tabs.find((x) => x.name === name && panes().some((pane) => pane.tab === x.id && pane.mod === "gitlab-review"));
+          const tab = space.tabs.find((x) => x.name === name && panes().some((pane) => pane.tab === x.id && pane.mod === "review"));
           if (tab) {
             run("space.select", { id: space.id });
             run("tab.select", { id: tab.id });
             return;
           }
         }
-        await this.openModTab(cx, path, { name, mod: "gitlab-review", props: { cwd: path, local: true } }, created);
+        await this.openModTab(cx, path, { name, mod: "review", props: { cwd: path, local: true } }, created);
         this.say(`${created ? "Worktree created: " : ""}${m.source_branch} opened for review`, cx, "success");
       } catch (e) {
         this.say(`Couldn't open ${m.source_branch}: ${e?.message ?? e}`, cx, "error");
@@ -632,7 +584,7 @@ export default class GitlabReview extends View {
     cx.notify();
     const what = file ? `${file.path}${file.line ? `:${file.line}` : ""}` : null;
     const open = (root) => (file ? openFileIn(exec, app, root, file.path, file.line) : this.openPath(app, root));
-    if (!mr) { this.say("Open a merge request first", cx, "error"); return; }
+    if (!mr) { this.say(`Open a ${this.forge.info.what} first`, cx, "error"); return; }
     if (this.openingEditor) { this.say(`Still opening ${mr.source_branch}…`, cx); return; }
     if (this.local) {
       this.editor = app;
@@ -642,7 +594,7 @@ export default class GitlabReview extends View {
       });
       return;
     }
-    if (mr.source_project_id !== mr.target_project_id) { this.say(`!${mr.iid} comes from a fork: open it in the browser`, cx, "error"); return; }
+    if (mr.source_project_id !== mr.target_project_id) { this.say(`${this.forge.info.sign}${mr.iid} comes from a fork: open it in the browser`, cx, "error"); return; }
     if (app !== this.editor) {
       this.editor = app;
       cx.spawn(async (cx) => {
@@ -679,21 +631,21 @@ export default class GitlabReview extends View {
     try { return JSON.parse(await fs.readFile(file, "utf8")) ?? {}; } catch { return {}; }
   }
 
+  // A project of each can have the same path.
+  storeKey() {
+    return `${this.forge.info.name === "GitHub" ? "github:" : ""}${this.project.path_with_namespace}`;
+  }
+
   async loadStores() {
-    const key = this.project.path_with_namespace;
-    this.ignored = (await this.readStore(ignoredFile()))[key] ?? {};
+    const key = this.storeKey();
     this.seen = (await this.readStore(seenFile()))[key] ?? {};
     this.viewed = (await this.readStore(viewedFile()))[key] ?? {};
   }
 
   async writeStore(file, value) {
     const all = await this.readStore(file);
-    all[this.project.path_with_namespace] = value;
-    const tmp = `${file}.${Date.now()}-${Math.random().toString(36).slice(2)}.tmp`;
-    await exec("sh", ["-c", 'mkdir -p "$1" && chmod 700 "$1"', "sh", cacheDir()]);
-    await fs.writeFile(tmp, JSON.stringify(all));
-    const r = await exec("mv", ["-f", tmp, file]);
-    if (r.code !== 0) throw new Error(r.stderr.trim());
+    all[this.storeKey()] = value;
+    await writePrivate(file, all);
   }
 
   viewKey(d) {
@@ -722,15 +674,14 @@ export default class GitlabReview extends View {
     if (!this.local || this.remote || !d || this.creatingMr) return;
     const base = String(d.base ?? "").replace(/^origin\//, "");
     this.creatingMr = true;
-    this.say(`Pushing ${d.mr.source_branch} and opening a draft merge request…`, cx);
+    this.say(`Pushing ${d.mr.source_branch} and opening a draft ${this.forge.info.what}…`, cx);
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("glab", ["mr", "create", "--fill", "--draft", "--yes", "--push", ...(base ? ["--target-branch", base] : [])], { cwd: this.top });
-        if (r.code !== 0) throw new Error((r.stderr || r.stdout || "").trim().split("\n").pop() || "glab mr create failed");
+        await this.forge.create(this.top, base);
         if (await this.findRemote(cx)) await this.loadBranch(cx);
-        this.say(this.remote ? `Draft merge request !${this.remote.iid} opened` : "Merge request opened", cx, "success");
+        this.say(this.remote ? `Draft ${this.forge.info.what} ${this.forge.info.sign}${this.remote.iid} opened` : `The ${this.forge.info.what} opened`, cx, "success");
       } catch (e) {
-        this.say(`Couldn't open the merge request: ${e?.message ?? e}`, cx, "error");
+        this.say(`Couldn't open the ${this.forge.info.what}: ${e?.message ?? e}`, cx, "error");
       } finally {
         this.creatingMr = false;
         cx.notify();
@@ -762,55 +713,6 @@ export default class GitlabReview extends View {
     return commits || notes || other ? { kind: "updated", commits, notes, other, at: s.at } : { kind: "seen", at: s.at };
   }
 
-  picked() {
-    const rows = this.listed();
-    if (this.anchor === null || this.anchor === undefined) return rows[this.sel] ? [rows[this.sel]] : [];
-    const [a, b] = [Math.min(this.anchor, this.sel), Math.max(this.anchor, this.sel)];
-    return rows.slice(a, b + 1);
-  }
-
-  inPick(n) {
-    if (this.anchor === null || this.anchor === undefined) return n === this.sel;
-    return n >= Math.min(this.anchor, this.sel) && n <= Math.max(this.anchor, this.sel);
-  }
-
-  extend(delta, cx) {
-    const n = this.listed().length;
-    if (!n) return;
-    if (this.anchor === null || this.anchor === undefined) this.anchor = this.sel;
-    this.sel = Math.max(0, Math.min(n - 1, this.sel + delta));
-    cx.notify();
-  }
-
-  ignorePicked(cx) {
-    if (this.someone) { this.say("Ignore works on your own list: pick yourself first (p)", cx); return; }
-    const rows = this.picked().filter((x) => !x.merged && !x.own);
-    if (rows.length < 2) { if (rows[0]) this.toggleIgnore(rows[0].m.iid, cx); this.anchor = null; return; }
-    const on = rows.some((x) => !x.ignored);
-    const at = new Date().toISOString();
-    const next = { ...this.ignored };
-    for (const { m } of rows) { if (on) next[m.iid] = { at }; else delete next[m.iid]; }
-    this.ignored = next;
-    this.anchor = null;
-    const first = this.listed().findIndex((x) => x.m.iid === rows[0].m.iid);
-    if (first >= 0) this.sel = first;
-    this.say(on ? `${rows.length} merge requests ignored` : `${rows.length} merge requests back in To review`, cx);
-    this.persist(ignoredFile(), this.ignored, cx);
-  }
-
-  toggleIgnore(iid, cx) {
-    if (!iid || !this.project) return;
-    const on = !this.ignored[iid];
-    const { [iid]: _gone, ...rest } = this.ignored;
-    this.ignored = on ? { ...rest, [iid]: { at: new Date().toISOString() } } : rest;
-    if (!this.iid) {
-      const n = this.listed().findIndex((x) => x.m.iid === iid);
-      if (n >= 0) this.sel = n;
-    }
-    this.say(on ? `!${iid} ignored: it stays listed under Ignored` : `!${iid} is back in To review`, cx);
-    this.persist(ignoredFile(), this.ignored, cx);
-  }
-
   shownThreads(d) {
     const q = this.q();
     if (!q) return d.threads;
@@ -831,7 +733,7 @@ export default class GitlabReview extends View {
     cx.notify();
     if (!sha || d.commitFiles?.[sha]) return;
     cx.spawn(async (cx) => {
-      const files = await this.call(cx, `commit:${sha}`, () => (this.local ? commitDiff(exec, this.top, sha) : gl.commitDiff(this.top, sha)));
+      const files = await this.call(cx, `commit:${sha}`, () => (this.local ? commitDiff(exec, this.top, sha) : this.forge.commitDiff(this.top, sha)));
       if (!files) return;
       d.commitFiles = { ...d.commitFiles, [sha]: files.map((f) => ({ ...f, rows: parseDiff(f.diff) })) };
       cx.notify();
@@ -864,9 +766,7 @@ export default class GitlabReview extends View {
       else if (name === "post") this.post(cx);
       else if (name === "add") this.addToReview(cx);
       else if (name === "refs") this.refsOpen = !this.refsOpen;
-      else if (name === "merged") this.toggleMerged(cx);
       else if (name === "ref" && /^\d+$/.test(arg ?? "") && this.details[this.iid]) { const r = this.refs(this.details[this.iid])[Number(arg)]; if (r) this.openRef(r, cx); }
-      else if (name === "ignore" && /^\d+$/.test(arg ?? "")) this.toggleIgnore(Number(arg), cx);
       else if (name === "ask") this.ask(cx);
       else if (name === "search") { this.search.set_value(String(c).replace(/^search[:\s]?/, "")); this.query = this.search.value(); this.searchOpen = true; }
       cx.notify();
@@ -884,12 +784,13 @@ export default class GitlabReview extends View {
     const r = await exec("git", ["-C", this.cwd, "rev-parse", "--show-toplevel"]).catch(() => null);
     if (!r || r.code !== 0) { this.fail(`Not a git repository: ${this.cwd}`, cx); return; }
     this.top = r.stdout.trim();
+    this.forge = await forgeOf(exec, this.top);
     if (this.local) { await this.startLocal(cx); return; }
     const [project, user] = await Promise.all([
-      this.call(cx, "project", () => gl.project(this.top)),
-      this.call(cx, "user", () => gl.me(this.top)),
+      this.call(cx, "project", () => this.forge.project(this.top)),
+      this.call(cx, "user", () => this.forge.me(this.top)),
     ]);
-    if (!project || !user) { this.fail(`${project ? "" : "Not a GitLab project: "}${this.status?.text ?? "GitLab didn't answer"}`, cx); return; }
+    if (!project || !user) { this.fail(`${project ? "" : `Not a ${this.forge.info.name} project: `}${this.status?.text ?? `${this.forge.info.name} didn't answer`}`, cx); return; }
     this.project = project;
     this.user = user;
     await this.loadStores();
@@ -914,7 +815,7 @@ export default class GitlabReview extends View {
 
   async findRemote(cx) {
     if (!this.project || !this.user) {
-      const [project, user] = await Promise.all([gl.project(this.top).catch(() => null), gl.me(this.top).catch(() => null)]);
+      const [project, user] = await Promise.all([this.forge.project(this.top).catch(() => null), this.forge.me(this.top).catch(() => null)]);
       if (!project || !user) return false;
       this.project = project;
       this.user = user;
@@ -923,7 +824,7 @@ export default class GitlabReview extends View {
     const r = await exec("git", ["-C", this.top, "rev-parse", "--abbrev-ref", "HEAD"]).catch(() => null);
     const branch = r?.code === 0 ? r.stdout.trim() : null;
     if (!branch || branch === "HEAD") return false;
-    const list = await gl.forBranch(this.top, branch).catch(() => null);
+    const list = await this.forge.forBranch(this.top, branch).catch(() => null);
     if (!Array.isArray(list)) return false;
     const mr = list[0] ?? null;
     if (String(mr?.iid ?? "") === String(this.remote?.iid ?? "")) return false;
@@ -942,7 +843,7 @@ export default class GitlabReview extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await this.handToClaude(threadsMessage({ iid: d.mr.iid, branch: d.mr.source_branch }, threads, d.files), cx);
+        await this.handToClaude(threadsMessage({ name: this.nameOf(d.mr.iid), branch: d.mr.source_branch }, threads, d.files), cx);
         this.say(`Sent ${threads.length} thread${threads.length > 1 ? "s" : ""} to ${this.agentName()}, on the right`, cx, "success");
       } catch (e) {
         this.say(`Couldn't send: ${e?.message ?? e}`, cx, "error");
@@ -999,14 +900,13 @@ export default class GitlabReview extends View {
 
   async loadBranch(cx) {
     const iid = this.iid, remote = this.remote;
-    const [local, mr, threads, drafts, pipe, side, awards] = await Promise.all([
+    const [local, mr, threads, drafts, pipe, side] = await Promise.all([
       this.call(cx, "local", () => this.localDiff()),
-      remote ? this.call(cx, `mr:${remote.iid}`, () => gl.mergeRequest(this.top, remote.iid)) : null,
-      remote ? this.call(cx, `threads:${remote.iid}`, () => gl.discussions(this.top, remote.iid)) : null,
-      remote ? this.call(cx, `drafts:${remote.iid}`, () => gl.drafts(this.top, remote.iid)) : null,
-      remote && this.project ? this.call(cx, `pipe:${remote.iid}`, () => gl.mrPipeline(this.top, this.project.path_with_namespace, remote.iid)) : null,
-      remote && this.project ? this.call(cx, `side:${remote.iid}`, () => gl.sidebar(this.top, this.project.path_with_namespace, remote.iid)) : null,
-      remote && this.project ? gl.awards(this.top, this.project.path_with_namespace, remote.iid).catch(() => null) : null,
+      remote ? this.call(cx, `mr:${remote.iid}`, () => this.forge.mergeRequest(this.top, remote.iid)) : null,
+      remote ? this.call(cx, `threads:${remote.iid}`, () => this.forge.discussions(this.top, remote.iid)) : null,
+      remote ? this.call(cx, `drafts:${remote.iid}`, () => this.forge.drafts(this.top, remote.iid)) : null,
+      remote && this.project ? this.call(cx, `pipe:${remote.iid}`, () => this.forge.mrPipeline(this.top, this.project.path_with_namespace, remote.iid)) : null,
+      remote && this.project ? this.call(cx, `side:${remote.iid}`, () => this.forge.sidebar(this.top, this.project.path_with_namespace, remote.iid)) : null,
     ]);
     const prev = this.details[iid];
     if (!local && !prev) return;
@@ -1029,7 +929,6 @@ export default class GitlabReview extends View {
       commitFiles: prev?.commitFiles ?? {},
       state: side && this.user ? mySide(side, this.user.username) : null,
       stack: prev?.stack ?? null,
-      awards: awards ?? prev?.awards ?? null,
     };
     if (pipe) this.jobs = { ...this.jobs, [iid]: { id: pipe.id, list: pipe.list } };
     cx.notify();
@@ -1061,7 +960,7 @@ export default class GitlabReview extends View {
     this.draft.set_value("");
     this.target = GENERAL;
     this.saveNotes(cx);
-    if (!quiet) this.say(`Added to your review: ${this.notes.length} pending · a sends it to ${this.agentName()}${this.remote ? ", or Send to › GitLab" : ""}`, cx, "success");
+    if (!quiet) this.say(`Added to your review: ${this.notes.length} pending · a sends it to ${this.agentName()}${this.remote ? `, or Send to › ${this.forge.info.name}` : ""}`, cx, "success");
     cx.notify();
   }
 
@@ -1087,12 +986,12 @@ export default class GitlabReview extends View {
     cx.spawn(async (cx) => {
       let done = 0;
       try {
-        for (const x of drafts) { await gl.deleteDraft(this.top, iid, x.id); done++; }
+        for (const x of drafts) { await this.forge.deleteDraft(this.top, iid, x.id); done++; }
         this.say(`Discarded ${done} pending comment${done === 1 ? "" : "s"}`, cx);
       } catch (e) {
-        this.say(`Discarded ${done}, then GitLab refused: ${e?.message ?? e}`, cx, "error");
+        this.say(`Discarded ${done}, then ${this.forge.info.name} refused: ${e?.message ?? e}`, cx, "error");
       }
-      const fresh = await this.call(cx, `drafts:${iid}`, () => gl.drafts(this.top, iid));
+      const fresh = await this.call(cx, `drafts:${iid}`, () => this.forge.drafts(this.top, iid));
       if (fresh) d.drafts = fresh;
       cx.notify();
     });
@@ -1118,15 +1017,15 @@ export default class GitlabReview extends View {
       let done = 0;
       try {
         for (const n of [...this.notes]) {
-          if (n.discussionId) await gl.reply(this.top, mr.iid, n.discussionId, n.note);
-          else if (n.position) await gl.discussion(this.top, mr.iid, n.note, { ...n.position, base_sha: refs.base_sha, start_sha: refs.start_sha, head_sha: refs.head_sha });
-          else await gl.comment(this.top, mr.iid, n.note);
+          if (n.discussionId) await this.forge.reply(this.top, mr.iid, n.discussionId, n.note);
+          else if (n.position) await this.forge.discussion(this.top, mr.iid, n.note, { ...n.position, base_sha: refs.base_sha, start_sha: refs.start_sha, head_sha: refs.head_sha });
+          else await this.forge.comment(this.top, mr.iid, n.note);
           this.notes = this.notes.filter((x) => x !== n);
           done++;
         }
-        this.say(`Posted ${done} comment${done > 1 ? "s" : ""} on !${mr.iid}`, cx, "success");
+        this.say(`Posted ${done} comment${done > 1 ? "s" : ""} on ${this.forge.info.sign}${mr.iid}`, cx, "success");
       } catch (e) {
-        this.say(`${done ? `Posted ${done}, then ` : ""}GitLab refused one: ${e?.message ?? e}`, cx, "error");
+        this.say(`${done ? `Posted ${done}, then ` : ""}${this.forge.info.name} refused one: ${e?.message ?? e}`, cx, "error");
       } finally {
         this.saveNotes(cx);
         this.sending = false;
@@ -1172,7 +1071,7 @@ export default class GitlabReview extends View {
     cx.timer.after(CALL_LIMIT, (cx) => {
       if (!this.loading.has(label) || this.started[label] !== started) return;
       this.loading.delete(label);
-      this.status = { text: `GitLab didn't answer in ${CALL_LIMIT / 1000} s (${label.split(":")[0]}): ⌘R to try again`, level: "error", label };
+      this.status = { text: `${this.forge.info.name} didn't answer in ${CALL_LIMIT / 1000} s (${label.split(":")[0]}): ⌘R to try again`, level: "error", label };
       cx.notify();
     });
     try {
@@ -1201,49 +1100,46 @@ export default class GitlabReview extends View {
       cx.spawn(async (cx) => {
         const found = await this.findRemote(cx);
         await this.loadBranch(cx);
-        if (this.status?.level !== "error") this.say(found && this.remote ? `Branch reloaded · merge request !${this.remote.iid} found` : "Branch reloaded", cx, "success");
+        if (this.status?.level !== "error") this.say(found && this.remote ? `Branch reloaded · ${this.forge.info.what} ${this.forge.info.sign}${this.remote.iid} found` : "Branch reloaded", cx, "success");
       });
       return;
     }
     if (!this.user) {
       this.status = null;
-      this.say("Connecting to GitLab…", cx);
+      this.say(`Connecting to ${this.forge.info.name}…`, cx);
       cx.spawn(async (cx) => this.start(cx));
       return;
     }
     const iid = this.iid;
-    this.say(iid ? `Reloading !${iid}…` : "Refreshing the list…", cx);
+    this.say(iid ? `Reloading ${this.forge.info.sign}${iid}…` : "Refreshing the list…", cx);
     cx.spawn(async (cx) => {
       if (iid) await this.loadMr(cx, iid); else await this.refresh(cx);
-      if (this.status?.level !== "error") this.say(iid ? `!${iid} reloaded` : `List refreshed: ${this.listed().length} merge requests`, cx, "success");
+      if (this.status?.level !== "error") this.say(iid ? `${this.forge.info.sign}${iid} reloaded` : `List refreshed: ${this.listed().length} ${this.forge.info.what}s`, cx, "success");
     });
   }
 
   async refresh(cx) {
     if (!this.user) return;
     const [mrs, authored] = await Promise.all([
-      this.call(cx, "mrs", () => gl.reviewing(this.top, this.user.username)),
-      this.call(cx, "authored", () => gl.authored(this.top, this.user.username)),
+      this.call(cx, "mrs", () => this.forge.reviewing(this.top, this.user.username)),
+      this.call(cx, "authored", () => this.forge.authored(this.top, this.user.username)),
     ]);
     if (authored) this.authored = authored;
     await this.loadHealth(cx, [...(mrs ?? []), ...(authored ?? [])]);
     if (mrs) {
       this.mrs = mrs;
       this.sel = Math.min(this.sel, Math.max(0, mrs.length - 1));
-      this.anchor = null;
+
       const open = new Set([...mrs, ...this.authored].map((m) => String(m.iid)));
-      const kept = Object.fromEntries(Object.entries(this.ignored).filter(([iid]) => open.has(iid)));
-      if (Object.keys(kept).length !== Object.keys(this.ignored).length) { this.ignored = kept; this.persist(ignoredFile(), kept, cx); }
       const seen = Object.fromEntries(Object.entries(this.seen).filter(([iid]) => open.has(iid)));
       if (Object.keys(seen).length !== Object.keys(this.seen).length) { this.seen = seen; this.persist(seenFile(), seen, cx); }
     }
     await this.loadParents(cx, [...(mrs ?? []), ...this.authored]);
     if (mrs) {
-      const mine = await this.call(cx, "summary", () => gl.reviewSummary(this.top, this.project.path_with_namespace, mrs.map((m) => m.iid), this.user.username));
+      const mine = await this.call(cx, "summary", () => this.forge.reviewSummary(this.top, this.project.path_with_namespace, mrs.map((m) => m.iid), this.user.username));
       if (mine) this.mine = mine;
       await this.findReplies(cx, mrs);
     }
-    if (this.merged !== null) await this.loadMerged(cx);
     if (this.someone) await Promise.all(Object.keys(this.theirs).map((kind) => this.loadTheirs(cx, kind)));
     if (this.iid) await this.loadMr(cx, this.iid);
   }
@@ -1252,11 +1148,10 @@ export default class GitlabReview extends View {
     return this.project?.default_branch ?? "master";
   }
 
-
   async loadParents(cx, mrs) {
     const branches = [...new Set(mrs.map((m) => m.target_branch))].filter((b) => b && b !== this.baseBranch() && !(b in this.stackParents));
     if (!branches.length) return;
-    const found = await Promise.all(branches.map((b) => gl.forBranch(this.top, b).then((list) => list?.[0] ?? null).catch(() => null)));
+    const found = await Promise.all(branches.map((b) => this.forge.forBranch(this.top, b).then((list) => list?.[0] ?? null).catch(() => null)));
     branches.forEach((b, i) => { this.stackParents[b] = found[i] && { iid: found[i].iid, title: found[i].title }; });
     cx.notify();
   }
@@ -1265,7 +1160,7 @@ export default class GitlabReview extends View {
     const below = [];
     const seen = new Set([mr.iid]);
     for (let branch = mr.target_branch; branch && branch !== this.baseBranch() && below.length < STACK_DEPTH;) {
-      const parent = await gl.forBranch(this.top, branch).then((list) => list?.[0] ?? null).catch(() => null);
+      const parent = await this.forge.forBranch(this.top, branch).then((list) => list?.[0] ?? null).catch(() => null);
       if (!parent || seen.has(parent.iid)) break;
       seen.add(parent.iid);
       below.unshift(parent);
@@ -1274,7 +1169,7 @@ export default class GitlabReview extends View {
     const above = [];
     const climb = async (branch, depth) => {
       if (depth > STACK_DEPTH) return;
-      const children = await gl.intoBranch(this.top, branch).catch(() => []);
+      const children = await this.forge.intoBranch(this.top, branch).catch(() => []);
       for (const child of children ?? []) {
         if (seen.has(child.iid)) continue;
         seen.add(child.iid);
@@ -1289,7 +1184,7 @@ export default class GitlabReview extends View {
 
   async loadRules(cx) {
     try {
-      this.config = JSON.parse((await fs.readFile(`${appHome()}/mods/gitlab-review/config.json`, "utf8").catch(() => null)) ?? "{}");
+      this.config = JSON.parse((await fs.readFile(`${appHome()}/mods/review/config.json`, "utf8").catch(() => null)) ?? "{}");
       this.rules = await fetchRules(this.config.rulesUrl);
       this.rulesError = null;
     }
@@ -1315,7 +1210,7 @@ export default class GitlabReview extends View {
       return s && (m.user_notes_count ?? 0) > (s.notes ?? 0) && (this.mine[m.iid]?.commented ?? true);
     }).slice(0, 15);
     const found = await Promise.all(candidates.map(async (m) => {
-      const threads = await this.call(cx, `replies:${m.iid}`, () => gl.discussions(this.top, m.iid));
+      const threads = await this.call(cx, `replies:${m.iid}`, () => this.forge.discussions(this.top, m.iid));
       return [m.iid, threads ? repliesTo(threads, me, this.seen[m.iid]?.at).map((r) => who(r.note.author)) : []];
     }));
     this.replied = Object.fromEntries(found.filter(([, who]) => who.length));
@@ -1331,18 +1226,17 @@ export default class GitlabReview extends View {
     if (this.local) return this.loadBranch(cx);
     const path = this.project.path_with_namespace;
     const prev = this.details[iid];
-    const mrCall = this.call(cx, `mr:${iid}`, () => gl.mergeRequest(this.top, iid));
-    const known = [...this.mrs, ...this.authored, ...(this.merged ?? [])].find((m) => String(m.iid) === String(iid));
+    const mrCall = this.call(cx, `mr:${iid}`, () => this.forge.mergeRequest(this.top, iid));
+    const known = [...this.mrs, ...this.authored].find((m) => String(m.iid) === String(iid));
     const stackCall = (known ? Promise.resolve(known) : mrCall).then((m) => (m ? this.loadStack(m) : prev?.stack ?? null)).catch(() => prev?.stack ?? null);
-    const [mr, files, threads, drafts, pipe, side, awards, commits, stack] = await Promise.all([
+    const [mr, files, threads, drafts, pipe, side, commits, stack] = await Promise.all([
       mrCall,
-      this.call(cx, `diffs:${iid}`, () => gl.diffs(this.top, iid)),
-      this.call(cx, `threads:${iid}`, () => gl.discussions(this.top, iid)),
-      this.call(cx, `drafts:${iid}`, () => gl.drafts(this.top, iid)),
-      this.call(cx, `pipe:${iid}`, () => gl.mrPipeline(this.top, path, iid)),
-      this.call(cx, `side:${iid}`, () => gl.sidebar(this.top, path, iid)),
-      gl.awards(this.top, path, iid).catch(() => null),
-      this.call(cx, `commits:${iid}`, () => gl.commits(this.top, iid)),
+      this.call(cx, `diffs:${iid}`, () => this.forge.diffs(this.top, iid)),
+      this.call(cx, `threads:${iid}`, () => this.forge.discussions(this.top, iid)),
+      this.call(cx, `drafts:${iid}`, () => this.forge.drafts(this.top, iid)),
+      this.call(cx, `pipe:${iid}`, () => this.forge.mrPipeline(this.top, path, iid)),
+      this.call(cx, `side:${iid}`, () => this.forge.sidebar(this.top, path, iid)),
+      this.call(cx, `commits:${iid}`, () => this.forge.commits(this.top, iid)),
       stackCall,
     ]);
     if (!mr) return;
@@ -1362,7 +1256,6 @@ export default class GitlabReview extends View {
       state: side ? mySide(side, this.user.username) : prev?.state ?? null,
       side: side ?? prev?.side ?? null,
       stack,
-      awards: awards ?? prev?.awards ?? null,
     };
     cx.notify();
   }
@@ -1375,15 +1268,15 @@ export default class GitlabReview extends View {
 
   // A job's page, or its child pipeline's for a trigger job.
   jobUrl(j) {
-    const host = String(this.details[this.iid]?.mr?.web_url ?? "").match(/^https?:\/\/[^/]+/)?.[0] ?? "";
-    return `${host}${j.downstream_path ?? j.web_path ?? ""}`;
+    const path = j.downstream_path ?? j.web_path ?? "";
+    return /^https?:/.test(path) ? path : `${this.host(this.details[this.iid]) ?? ""}${path}`;
   }
 
   async reloadReview(cx, iid, withApprovals = true) {
     const [threads, drafts, side] = await Promise.all([
-      this.call(cx, `threads:${iid}`, () => gl.discussions(this.top, iid)),
-      this.call(cx, `drafts:${iid}`, () => gl.drafts(this.top, iid)),
-      withApprovals ? this.call(cx, `side:${iid}`, () => gl.sidebar(this.top, this.project.path_with_namespace, iid)) : undefined,
+      this.call(cx, `threads:${iid}`, () => this.forge.discussions(this.top, iid)),
+      this.call(cx, `drafts:${iid}`, () => this.forge.drafts(this.top, iid)),
+      withApprovals ? this.call(cx, `side:${iid}`, () => this.forge.sidebar(this.top, this.project.path_with_namespace, iid)) : undefined,
     ]);
     const approvals = this.approvalsOf(side);
     const d = this.details[iid];
@@ -1420,7 +1313,7 @@ export default class GitlabReview extends View {
 
   async sendDraft(cx, iid, d, payload, temp, target) {
     try {
-      const made = await gl.addDraft(this.top, iid, payload);
+      const made = await this.forge.addDraft(this.top, iid, payload);
       d.drafts = d.drafts.map((x) => (x === temp && made?.id ? made : x));
     } catch (e) {
       d.drafts = d.drafts.filter((x) => x !== temp);
@@ -1440,7 +1333,7 @@ export default class GitlabReview extends View {
     this.say("Pending comment deleted", cx);
     cx.notify();
     try {
-      await gl.deleteDraft(this.top, iid, id);
+      await this.forge.deleteDraft(this.top, iid, id);
     } catch (e) {
       d.drafts = before;
       this.say(`Couldn't delete it, it's back: ${e?.message ?? e}`, cx, "error");
@@ -1448,34 +1341,28 @@ export default class GitlabReview extends View {
     cx.notify();
   }
 
+  // Sends the pending comments, then approves, revokes the approval or requests changes when asked.
   async submit(then, cx, pending) {
     const iid = this.iid, d = this.details[iid];
     if (!d || this.reviewing) return;
     this.reviewing = true;
     cx.notify();
-    const done = [];
     try {
       if (pending) {
-        await gl.addDraft(this.top, iid, pending);
+        d.drafts = [...d.drafts, await this.forge.addDraft(this.top, iid, pending)];
         this.draft.set_value("");
         this.target = GENERAL;
       }
-      const count = d.drafts.length + (pending ? 1 : 0);
-      if (count) { await gl.publishDrafts(this.top, iid); this.noteMine(iid, { commented: true }); done.push(`${count} comment${count > 1 ? "s" : ""} published`); }
-      if (then === "approve") {
-        const a = await gl.approve(this.top, iid);
-        this.setApproved(d, iid, a?.user_has_approved === undefined ? { ...(d.approvals ?? {}), user_has_approved: true } : a, cx);
-        done.push("approved");
-      }
-      if (then === "unapprove") {
-        await gl.unapprove(this.top, iid);
-        this.setApproved(d, iid, { ...(d.approvals ?? {}), user_has_approved: false }, cx);
-        done.push("approval revoked");
-      }
-      if (then === "changes") { await gl.requestChanges(this.top, this.project.path_with_namespace, iid); d.state = "REQUESTED_CHANGES"; this.noteMine(iid, { state: "REQUESTED_CHANGES" }); done.push("changes requested"); }
-      this.say(done.length ? `!${iid}: ${done.join(", ")}` : "Nothing to submit", cx, "success");
+      const count = d.drafts.length;
+      await this.forge.finish(this.top, this.project.path_with_namespace, iid, then, count);
+      if (count) this.noteMine(iid, { commented: true });
+      if (then === "approve" || then === "unapprove") this.setApproved(d, iid, { ...(d.approvals ?? {}), user_has_approved: then === "approve" }, cx);
+      if (then === "changes") { d.state = "REQUESTED_CHANGES"; this.noteMine(iid, { state: "REQUESTED_CHANGES" }); }
+      const verdict = { approve: "approved", unapprove: "approval revoked", changes: "changes requested" }[then];
+      const done = [count && `${count} comment${count > 1 ? "s" : ""} published`, verdict].filter(Boolean);
+      this.say(done.length ? `${this.forge.info.sign}${iid}: ${done.join(", ")}` : "Nothing to submit", cx, "success");
     } catch (e) {
-      this.say(`${done.length ? `${done.join(", ")}, then ` : ""}failed: ${e?.message ?? e}`, cx, "error");
+      this.say(`Failed: ${e?.message ?? e}`, cx, "error");
     } finally {
       this.reviewing = false;
       await this.reloadReview(cx, iid, !then);
@@ -1494,7 +1381,7 @@ export default class GitlabReview extends View {
   }
 
   async reloadThreads(cx, iid) {
-    const threads = await this.call(cx, `threads:${iid}`, () => gl.discussions(this.top, iid));
+    const threads = await this.call(cx, `threads:${iid}`, () => this.forge.discussions(this.top, iid));
     if (threads && this.details[iid]) this.details[iid].threads = threads.filter((d) => humanNotes(d).length);
   }
 
@@ -1536,7 +1423,7 @@ export default class GitlabReview extends View {
     this.listSearch = null;
     this.sel = this.listSel ?? this.sel;
     this.handle.focus();
-    if (iid) cx.spawn(async (cx) => { const mr = await this.call(cx, `mr:${iid}`, () => gl.mergeRequest(this.top, iid)); if (mr) this.markSeen(mr, cx); });
+    if (iid) cx.spawn(async (cx) => { const mr = await this.call(cx, `mr:${iid}`, () => this.forge.mergeRequest(this.top, iid)); if (mr) this.markSeen(mr, cx); });
     cx.notify();
   }
 
@@ -1550,10 +1437,13 @@ export default class GitlabReview extends View {
     cx.notify();
   }
 
-  projectUrl(d) { return String(d?.mr?.web_url ?? "").replace(/\/-\/merge_requests\/\d+$/, ""); }
+  projectUrl(d) { return String(d?.mr?.web_url ?? "").replace(/(\/-\/merge_requests|\/pull)\/\d+$/, ""); }
+
+  host(d) { return String(d?.mr?.web_url ?? "").match(/^https?:\/\/[^/]+/)?.[0]; }
 
   markdownView(t, key, text, d) {
-    const view = (k, md) => TextView.markdown(k, gitlabLinks(md, this.projectUrl(d))).selectable().on_link_click((url, cx) => this.openLink(url, cx));
+    const links = this.forge.info.name === "GitHub" ? githubLinks : gitlabLinks;
+    const view = (k, md) => TextView.markdown(k, links(md, this.projectUrl(d), this.host(d))).selectable().on_link_click((url, cx) => this.openLink(url, cx));
     return splitDetails(String(text ?? "")).map((seg, n) => {
       if (seg.kind === "md") return view(`${key}-${n}`, seg.text);
       const id = `${key}-${n}`, open = this.openDetails.has(id);
@@ -1572,135 +1462,8 @@ export default class GitlabReview extends View {
     exec("open", [app]).then((r) => r?.code === 0 || exec("open", [url]), () => exec("open", [url])).catch(() => null);
   }
 
-  editDescription(cx) {
-    const d = this.details[this.iid];
-    if (!d || d.mr.state === "local") return;
-    this.descEdit = { iid: this.iid, original: d.mr.description ?? "" };
-    this.descText = d.mr.description ?? "";
-    this.mention = null;
-    this.descDraft.set_value(this.descText);
-    this.tab = "description";
-    cx.timer.after(0, () => this.descDraft.focus());
-    cx.notify();
-  }
-
-  cancelDescription(cx) {
-    this.descEdit = null;
-    this.handle.focus();
-    cx.notify();
-  }
-
-  saveDescription(cx) {
-    const e = this.descEdit;
-    if (!e || this.savingDesc) return;
-    const text = this.descDraft.value();
-    if (text === e.original) { this.cancelDescription(cx); return; }
-    const d = this.details[e.iid];
-    this.savingDesc = true;
-    if (d) d.mr = { ...d.mr, description: text };
-    this.descEdit = null;
-    this.handle.focus();
-    cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        await gl.setDescription(this.top, e.iid, text);
-        this.say(`Description of !${e.iid} saved`, cx, "success");
-      } catch (err) {
-        if (d && d.mr.description === text) d.mr = { ...d.mr, description: e.original };
-        this.descEdit = e;
-        this.descText = text;
-        this.descDraft.set_value(text);
-        this.tab = "description";
-        this.say(`Couldn't save the description, it's back in the editor: ${err?.message ?? err}`, cx, "error");
-      } finally {
-        this.savingDesc = false;
-        cx.notify();
-      }
-    });
-  }
-
-  trackMention(cx) {
-    const text = this.descDraft.value(), prev = this.descText ?? "";
-    this.descText = text;
-    const at = text === prev ? null : mentionAt(text, editPoint(prev, text));
-    this.mention = at ? { ...at, sel: this.mention?.query === at.query ? this.mention.sel : 0, found: this.mention?.found ?? [] } : null;
-    if (!at || at.query.length < 2) return;
-    const gen = (this.mentionGen = (this.mentionGen ?? 0) + 1);
-    cx.timer.after(250, (cx) => {
-      if (gen !== this.mentionGen) return;
-      cx.spawn(async (cx) => {
-        const list = await gl.users(this.top, at.query).catch(() => null);
-        if (gen !== this.mentionGen || !this.mention || !Array.isArray(list)) return;
-        this.mention.found = list.map((u) => ({ username: u.username, name: u.name }));
-        cx.notify();
-      });
-    });
-  }
-
-  mentionChoices() {
-    if (!this.mention) return [];
-    const s = this.details[this.iid]?.side;
-    const near = s ? [...s.participants, ...s.reviewers, ...s.assignees] : [];
-    const seen = new Set();
-    const people = [...near, ...(this.mention.found ?? [])]
-      .filter((u) => u?.username && !seen.has(u.username) && seen.add(u.username))
-      .map((u) => ({ id: u.username, name: u.name ?? u.username, displayName: u.username }));
-    return rankPeople(people, this.mention.query, new Set(near.map((u) => u.username)));
-  }
-
-  pickMention(p, cx) {
-    if (!this.mention || !p) return;
-    const { text, cursor } = insertMention(this.descDraft.value(), this.mention, p.displayName);
-    this.mention = null;
-    this.descText = text;
-    this.descDraft.set_value(text);
-    this.descDraft.set_selected_range({ start: cursor, end: cursor });
-    this.descDraft.focus();
-    cx.notify();
-  }
-
-  mentionKey(k, cx) {
-    const list = this.mentionChoices();
-    if (!list.length) return false;
-    if (k === "down" || k === "up") {
-      this.mention.sel = (this.mention.sel + (k === "down" ? 1 : list.length - 1)) % list.length;
-      cx.notify();
-      return true;
-    }
-    if (k === "enter" || k === "tab") { this.pickMention(list[Math.min(this.mention.sel, list.length - 1)], cx); return true; }
-    if (k === "escape") { this.mention = null; cx.notify(); return true; }
-    return false;
-  }
-
-  mentionList(t) {
-    const list = this.mentionChoices(), sel = Math.min(this.mention.sel, list.length - 1);
-    return v_flex().w_full().p(4).gap(1).rounded(8).border_1().border_color(t.border).bg(t.popover)
-      .children(list.map((p, n) => h_flex().id(`mn-${p.id}`).h(28).px(8).gap(8).items_center().rounded(6).cursor_pointer()
-        .bg(n === sel ? t.selected : t.popover).hover((s) => s.bg(n === sel ? t.selected : t.hover))
-        .on_mouse_down("left", stop).on_click((_e, cx) => this.pickMention(p, cx))
-        .child(this.avatar(t, p.name, 18))
-        .child(div().flex_1().min_w(0).truncate().text_size(12).child(p.name))
-        .child(div().flex_none().text_size(11).text_color(t.dim).child(`@${p.displayName}`))))
-      .child(div().px(8).pt(2).text_size(10.5).text_color(t.dim).child("↑↓ choose · Enter or Tab to mention · Esc"));
-  }
-
-  descriptionEditor(t, d) {
-    const changed = this.descDraft.value() !== this.descEdit.original;
-    return v_flex().id("glr-desc-edit").flex_1().min_h(0).p(16).pb(120).gap(12).overflow_y_scrollbar()
-      .child(h_flex().gap(8).items_center()
-        .child(div().flex_1().text_size(12.5).font_semibold().child(`Editing the description of !${d.mr.iid}`))
-        .child(this.button(t, "de-cancel", "Cancel", (cx) => this.cancelDescription(cx)))
-        .child(this.button(t, "de-save", this.savingDesc ? "Saving…" : "Save  ⌘↵", (cx) => this.saveDescription(cx), true, changed && !this.savingDesc)))
-      .when(this.mentionChoices().length > 0, (el) => el.child(this.mentionList(t)))
-      .child(div().id("de-area").w_full().min_w(0).rounded(8).border_1().border_color(this.descFocused ? t.accent : t.border).bg(t.background)
-        .on_mouse_down("left", stop).child(Textarea.new(this.descDraft).w_full()))
-      .child(div().text_size(11).font_semibold().text_color(t.dim).child("PREVIEW"))
-      .child(v_flex().w_full().gap(10).p(12).rounded(8).border_1().border_color(t.border)
-        .children(this.markdownView(t, `de-prev-${d.mr.iid}`, this.descDraft.value().trim() || "_No description_", d)));
-  }
-
   aim(target, cx) {
-    if (target.kind === "line" && this.commit) { this.say("Comment from All in the commit list: a line of one commit isn't the merge request's", cx, "error"); return; }
+    if (target.kind === "line" && this.commit) { this.say(`Comment from All in the commit list: a line of one commit isn't the ${this.forge.info.what}'s`, cx, "error"); return; }
     this.target = target;
     cx.timer.after(0, () => this.draft.focus());
     cx.notify();
@@ -1710,7 +1473,7 @@ export default class GitlabReview extends View {
     const t = this.target;
     if (t.kind === "reply") return `Reply to ${t.who}`;
     if (t.kind === "line") return t.fromRow ? `Lines ${t.file.new_path}:${t.fromRow.new ?? t.fromRow.old}–${t.row.new ?? t.row.old}` : `Line ${t.file.new_path}:${t.row.new ?? t.row.old}`;
-    return this.local ? "General comment" : "Comment on the merge request";
+    return this.local ? "General comment" : `Comment on the ${this.forge.info.what}`;
   }
 
   post(cx) {
@@ -1724,13 +1487,13 @@ export default class GitlabReview extends View {
 
   async sendPost(cx, iid, d, body, t) {
     try {
-      if (t.kind === "line") await gl.lineComment(this.top, iid, d.mr.diff_refs, t.file, t.row, body, t.fromRow ?? null);
-      else if (t.kind === "reply") await gl.reply(this.top, iid, t.discussionId, body);
-      else await gl.comment(this.top, iid, body);
+      if (t.kind === "line") await this.forge.lineComment(this.top, iid, d.mr.diff_refs, t.file, t.row, body, t.fromRow ?? null);
+      else if (t.kind === "reply") await this.forge.reply(this.top, iid, t.discussionId, body);
+      else await this.forge.comment(this.top, iid, body);
       this.draft.set_value("");
       this.target = GENERAL;
       this.noteMine(iid, { commented: true });
-      this.say("Posted on GitLab", cx, "success");
+      this.say(`Posted on ${this.forge.info.name}`, cx, "success");
       await this.reloadThreads(cx, iid);
     } catch (e) {
       this.say(`Couldn't post: ${e?.message ?? e}`, cx, "error");
@@ -1749,29 +1512,29 @@ export default class GitlabReview extends View {
     const iid = this.closable()?.iid;
     if (!iid || this.closing) return;
     this.closing = true;
-    this.say(event === "reopen" ? `Reopening !${iid}…` : comment ? `Commenting and closing !${iid}…` : `Closing !${iid}…`, cx);
+    this.say(event === "reopen" ? `Reopening ${this.forge.info.sign}${iid}…` : comment ? `Commenting and closing ${this.forge.info.sign}${iid}…` : `Closing ${this.forge.info.sign}${iid}…`, cx);
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         if (comment) {
-          await gl.comment(this.top, iid, comment);
+          await this.forge.comment(this.top, iid, comment);
           this.draft.set_value("");
           this.target = GENERAL;
           this.noteMine(iid, { commented: true });
         }
         const was = this.details[iid]?.mr?.state;
         this.patchMr(iid, (m) => (m && m.iid === iid ? { ...m, state: event === "reopen" ? "opened" : "closed" } : m));
-        this.say(event === "reopen" ? `Reopened !${iid}` : comment ? `Commented and closed !${iid}` : `Closed !${iid}`, cx, "success");
+        this.say(event === "reopen" ? `Reopened ${this.forge.info.sign}${iid}` : comment ? `Commented and closed ${this.forge.info.sign}${iid}` : `Closed ${this.forge.info.sign}${iid}`, cx, "success");
         cx.notify();
         try {
-          await gl.setState(this.top, iid, event);
+          await this.forge.setState(this.top, iid, event);
         } catch (e) {
           this.patchMr(iid, (m) => (m && m.iid === iid ? { ...m, state: was ?? m.state } : m));
           throw e;
         }
         this.refresh(cx);
       } catch (e) {
-        this.say(`Couldn't ${event} !${iid}: ${e?.message ?? e}`, cx, "error");
+        this.say(`Couldn't ${event} ${this.forge.info.sign}${iid}: ${e?.message ?? e}`, cx, "error");
       } finally {
         this.closing = false;
         cx.notify();
@@ -1800,17 +1563,17 @@ export default class GitlabReview extends View {
     if (!mr || this.drafting || !this.project) return;
     const draft = !this.isDraft(mr), iid = mr.iid;
     this.drafting = true;
-    const flip = (on) => (m) => (m && m.iid === iid ? { ...m, draft: on, work_in_progress: on, title: on ? `Draft: ${m.title.replace(DRAFT_PREFIX, "")}` : m.title.replace(DRAFT_PREFIX, "") } : m);
+    const flip = (on) => (m) => (m && m.iid === iid ? { ...m, draft: on, work_in_progress: on, title: `${on && this.forge === gitlab ? "Draft: " : ""}${m.title.replace(DRAFT_PREFIX, "")}` } : m);
     this.patchMr(iid, flip(draft));
-    this.say(draft ? `!${iid} is a draft now` : `!${iid} is ready`, cx, "success");
+    this.say(draft ? `${this.forge.info.sign}${iid} is a draft now` : `${this.forge.info.sign}${iid} is ready`, cx, "success");
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await gl.setDraft(this.top, this.project.path_with_namespace, iid, draft);
+        await this.forge.setDraft(this.top, this.project.path_with_namespace, iid, draft);
         this.refresh(cx);
       } catch (e) {
         this.patchMr(iid, flip(!draft));
-        this.say(`Couldn't change the draft status of !${iid}: ${e?.message ?? e}`, cx, "error");
+        this.say(`Couldn't change the draft status of ${this.forge.info.sign}${iid}: ${e?.message ?? e}`, cx, "error");
       } finally {
         this.drafting = false;
         cx.notify();
@@ -1818,18 +1581,10 @@ export default class GitlabReview extends View {
     });
   }
 
-  openPeople(kind, cx) {
-    if (this.peoplePick?.kind === kind) { this.closePeople(cx); return; }
-    this.peoplePick = { kind, sel: 0, found: null };
+  openPeople(cx) {
+    if (this.peoplePick) { this.closePeople(cx); return; }
+    this.peoplePick = { sel: 0, found: null };
     this.peopleInput.set_value("");
-    if (kind === "labels") {
-      cx.spawn(async (cx) => {
-        const list = await gl.labels(this.top, "").catch(() => null);
-        if (this.peoplePick?.kind !== kind || !Array.isArray(list)) return;
-        this.peoplePick.found = list.map((x) => ({ id: x.id, title: x.title ?? x.name, color: x.color, textColor: x.text_color }));
-        cx.notify();
-      });
-    }
     cx.timer.after(0, () => this.peopleInput.focus());
     cx.notify();
   }
@@ -1842,55 +1597,9 @@ export default class GitlabReview extends View {
 
   peopleChoices() {
     const p = this.peoplePick;
-    if (p?.kind === "author") return this.authorChoices(p);
-    if (p?.kind === "labels") return this.tagChoices(p);
-    const s = this.details[this.iid]?.side;
-    if (!p || !s) return [];
-    const on = new Set(s[p.kind].map((u) => u.username));
+    if (!p) return [];
     const q = this.peopleInput.value().trim().toLowerCase();
-    const near = [...s[p.kind], ...(this.user ? [this.user] : []), ...s.participants, ...s.assignees, ...s.reviewers];
-    const pool = q && p.found ? [...p.found, ...near] : near;
-    const seen = new Set();
-    return pool.filter((u) => u?.username && !seen.has(u.username) && seen.add(u.username))
-      .filter((u) => !q || `${u.username} ${u.name ?? ""}`.toLowerCase().includes(q))
-      .map((u) => ({ username: u.username, name: u.name ?? u.username, on: on.has(u.username) }))
-      .slice(0, 12);
-  }
-
-  tagChoices(p) {
-    const s = this.details[this.iid]?.side;
-    if (!s) return [];
-    const q = this.peopleInput.value().trim().toLowerCase();
-    const on = new Set(s.labels.map((l) => l.title));
-    const current = s.labels.map((l) => ({ title: l.title, color: l.color, textColor: l.textColor }));
-    const seen = new Set();
-    return [...current, ...(p.found ?? [])].filter((x) => x.title && !seen.has(x.title) && seen.add(x.title))
-      .filter((x) => !q || x.title.toLowerCase().includes(q))
-      .map((x) => ({ ...x, username: x.title, name: x.title, on: on.has(x.title) }))
-      .slice(0, 14);
-  }
-
-  toggleLabel(u, cx) {
-    const mr = this.draftable(), d = this.details[this.iid];
-    if (!mr || !d?.side) return;
-    const before = d.side;
-    d.side = { ...d.side, labels: u.on ? d.side.labels.filter((l) => l.title !== u.title) : [...d.side.labels, { title: u.title, color: u.color, textColor: u.textColor ?? "#ffffff" }] };
-    this.say(u.on ? `Label ${u.title} removed` : `Label ${u.title} added`, cx, "success");
-    cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        await gl.setLabels(this.top, mr.iid, u.on ? [] : [u.title], u.on ? [u.title] : []);
-      } catch (e) {
-        d.side = before;
-        this.say(`Couldn't change the labels of !${mr.iid}: ${e?.message ?? e}`, cx, "error");
-        cx.notify();
-      }
-    });
-  }
-
-  authorChoices(p) {
-    const q = this.peopleInput.value().trim().toLowerCase();
-    const around = [...this.mrs, ...this.authored, ...(this.merged ?? []), ...Object.values(this.theirs).flat()];
+    const around = [...this.mrs, ...this.authored, ...Object.values(this.theirs).flat()];
     const near = [...(this.someone ? [this.someone] : []), ...around.flatMap((m) => [m.author, ...(m.reviewers ?? [])])];
     const pool = [...(this.user ? [this.user] : []), ...(q && p.found ? p.found : []), ...near];
     const seen = new Set();
@@ -1912,63 +1621,11 @@ export default class GitlabReview extends View {
     cx.timer.after(250, (cx) => {
       if (gen !== this.peopleGen) return;
       cx.spawn(async (cx) => {
-        const kind = this.peoplePick?.kind;
-        const list = await (kind === "labels" ? gl.labels(this.top, q) : gl.users(this.top, q)).catch(() => null);
-        if (gen !== this.peopleGen || this.peoplePick?.kind !== kind || !Array.isArray(list)) return;
-        this.peoplePick.found = kind === "labels"
-          ? [...(this.peoplePick.found ?? []), ...list.map((x) => ({ id: x.id, title: x.name, color: x.color, textColor: x.text_color }))]
-          : list.map((u) => ({ username: u.username, name: u.name }));
+        const list = await this.forge.users(this.top, q).catch(() => null);
+        if (gen !== this.peopleGen || !this.peoplePick || !Array.isArray(list)) return;
+        this.peoplePick.found = list.map((u) => ({ username: u.username, name: u.name }));
         cx.notify();
       });
-    });
-  }
-
-  rerequestReview(r, cx) {
-    const mr = this.draftable();
-    const d = this.details[this.iid];
-    if (!mr || !d?.side || !this.project) return;
-    const before = d.side;
-    d.side = { ...d.side, reviewers: d.side.reviewers.map((x) => (x.username === r.username ? { ...x, state: "UNREVIEWED" } : x)) };
-    this.say(`Review requested again from ${r.name ?? r.username} on !${mr.iid}`, cx, "success");
-    cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        await gl.rerequestReview(this.top, this.project.path_with_namespace, mr.iid, r.id);
-        const side = await gl.sidebar(this.top, this.project.path_with_namespace, mr.iid).catch(() => null);
-        if (side) { d.side = side; d.state = mySide(side, this.user?.username); }
-      } catch (e) {
-        d.side = before;
-        this.say(`Couldn't request a review from ${r.name ?? r.username} again: ${e?.message ?? e}`, cx, "error");
-      }
-      cx.notify();
-    });
-  }
-
-  togglePerson(kind, u, cx) {
-    const mr = this.draftable();
-    if (!u || this.peopleBusy || !mr || !this.project) return;
-    this.peopleBusy = u.username;
-    const what = kind === "reviewers" ? "reviewer" : "assignee";
-    const d = this.details[this.iid];
-    const before = d?.side;
-    if (d?.side) {
-      const list = d.side[kind] ?? [];
-      d.side = { ...d.side, [kind]: u.on ? list.filter((x) => x.username !== u.username) : [...list, { username: u.username, name: u.name, state: null, approved: false }] };
-    }
-    this.say(u.on ? `${u.name} is no longer ${what} of !${mr.iid}` : `${u.name} is ${what} of !${mr.iid}`, cx, "success");
-    cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        await gl.setPeople(this.top, this.project.path_with_namespace, mr.iid, kind, [u.username], u.on ? "REMOVE" : "APPEND");
-        const side = await gl.sidebar(this.top, this.project.path_with_namespace, mr.iid).catch(() => null);
-        if (d && side) { d.side = side; d.state = mySide(side, this.user?.username); }
-      } catch (e) {
-        if (d) d.side = before;
-        this.say(`Couldn't change the ${what}s of !${mr.iid}: ${e?.message ?? e}`, cx, "error");
-      } finally {
-        this.peopleBusy = null;
-        cx.notify();
-      }
     });
   }
 
@@ -1985,20 +1642,19 @@ export default class GitlabReview extends View {
 
   peoplePicker(t) {
     const p = this.peoplePick, list = this.peopleChoices(), sel = Math.min(p.sel, list.length - 1);
-    const tags = p.kind === "labels";
     const q = this.peopleInput.value().trim();
     return v_flex().w_full().gap(1).p(4).rounded(8).border_1().border_color(t.border).bg(t.popover)
       .child(h_flex().h(28).px(8).mb(2).items_center().rounded(6).border_1().border_color(this.peopleFocused ? t.accent : t.border).bg(t.background)
         .on_mouse_down("left", stop).child(Input.new(this.peopleInput).flex_1().h_full().text_size(12)))
       .children(list.map((u, n) => h_flex().id(`pp-${u.username}`).w_full().h(26).px(6).gap(8).items_center().rounded(6).cursor_pointer()
         .bg(n === sel ? t.selected : t.popover).hover((s) => s.bg(n === sel ? t.selected : t.hover))
-        .on_mouse_down("left", stop).on_click((_e, cx) => this.choosePerson(p.kind, u, cx))
-        .child(div().w(12).flex_none().text_size(11).text_color(t.accent).child(this.peopleBusy === u.username ? "…" : u.on ? "✓" : ""))
-        .child(tags ? div().w(12).h(12).flex_none().rounded(3).bg(u.color ?? t.border) : this.avatar(t, u.name, 18))
+        .on_mouse_down("left", stop).on_click((_e, cx) => this.pickAuthor(u, cx))
+        .child(div().w(12).flex_none().text_size(11).text_color(t.accent).child(u.on ? "✓" : ""))
+        .child(this.avatar(t, u.name, 18))
         .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(u.username === this.user?.username ? t.accent : t.foreground).child(u.name))
-        .when(!tags, (el) => el.child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.dim).child(`@${u.username}`)))))
-      .when(!list.length, (el) => el.child(div().px(6).py(4).text_size(11.5).text_color(t.dim).child(tags ? (p.found ? "Nothing matches" : "Loading…") : q.length < 2 ? "Type a name" : "Nobody matches")))
-      .child(div().px(6).pt(2).text_size(10.5).text_color(t.dim).child(p.kind === "author" ? "↑↓ choose · Enter show their merge requests · Esc close" : "↑↓ choose · Enter add or remove · Esc close"));
+        .child(div().flex_none().max_w(90).truncate().text_size(10.5).text_color(t.dim).child(`@${u.username}`))))
+      .when(!list.length, (el) => el.child(div().px(6).py(4).text_size(11.5).text_color(t.dim).child(q.length < 2 ? "Type a name" : "Nobody matches")))
+      .child(div().px(6).pt(2).text_size(10.5).text_color(t.dim).child(`↑↓ choose · Enter show their ${this.forge.info.what}s · Esc close`));
   }
 
   statePill(t, mr) {
@@ -2041,19 +1697,23 @@ export default class GitlabReview extends View {
   askAboutReview(cx) {
     const d = this.details[this.iid];
     if (!d?.drafts.length) { this.say("Your review is empty: add comments first (⌘↵)", cx); return; }
-    this.askClaude(cx, d, draftsQuestion({ iid: d.mr.iid }, d.drafts, this.allFiles(d), d.threads), `Asked ${this.agentName()} about your review`);
+    this.askClaude(cx, d, draftsQuestion({ name: this.nameOf(d.mr.iid) }, d.drafts, this.allFiles(d), d.threads), `Asked ${this.agentName()} about your review`);
   }
 
+  // "merge request !12", or "pull request #12".
+  nameOf(iid) { return `${this.forge.info.what} ${this.forge.info.sign}${iid}`; }
+
   brief(mr) {
+    const { name, read } = this.forge.info;
     const rules = this.rulesFor(this.details[mr.iid]);
     return [
-      `You are helping me review GitLab merge request !${mr.iid} in this repository: ${mr.title}`,
+      `You are helping me review ${name} ${this.nameOf(mr.iid)} in this repository: ${mr.title}`,
       mr.web_url,
       `Branch ${mr.source_branch} into ${mr.target_branch}, by ${who(mr.author)}.`,
       "",
-      "You are in a worktree on its branch: read the code here. Answer me in this terminal. You may change files to try something, but never commit, push, switch branches or post anything to GitLab unless I ask.",
-      `\`glab mr view ${mr.iid} --comments\` and \`glab mr diff ${mr.iid}\` give the description, the threads and the diff.`,
-      ...(rules.length ? ["", "Team review rules that apply to this merge request (I may ask you to review against them):",
+      `You are in a worktree on its branch: read the code here. Answer me in this terminal. You may change files to try something, but never commit, push, switch branches or post anything to ${name} unless I ask.`,
+      `${read(mr.iid).map((x) => `\`${x}\``).join(" and ")} give the description, the threads and the diff.`,
+      ...(rules.length ? ["", `Team review rules that apply to this ${this.forge.info.what} (I may ask you to review against them):`,
         ...rules.map(({ rule, globs }) => `- ${rule.page_title}${rule.page_url ? ` (${rule.page_url})` : ""}: ${globs.join(", ")}`)] : []),
     ].join("\n");
   }
@@ -2061,7 +1721,7 @@ export default class GitlabReview extends View {
   // Before the first answer on a merge request, the agent asks if it is understood; if not, it teaches it (teach).
   firstQuestion(mr, question) {
     return [this.brief(mr), "",
-      `I have questions about this merge request. Before you answer, ask me whether I already understand it. If I say no or not really, follow ${home()}/.claude/skills/teach/SKILL.md first, then come back to my question. Otherwise just answer it.`,
+      `I have questions about this ${this.forge.info.what}. Before you answer, ask me whether I already understand it. If I say no or not really, follow ${home()}/.claude/skills/teach/SKILL.md first, then come back to my question. Otherwise just answer it.`,
       "", question ? `My question: ${question}` : "Read it, then wait for my first question."].join("\n");
   }
 
@@ -2086,7 +1746,7 @@ export default class GitlabReview extends View {
   askRebase(cx) {
     const mr = this.draftable();
     if (!mr || this.rebasing) return;
-    const text = `Merge request !${mr.iid} (${mr.source_branch}) is behind origin/${mr.target_branch}. Fetch, rebase ${mr.source_branch} on origin/${mr.target_branch}, resolve the conflicts if any, run the checks, then push with --force-with-lease. Tell me what you changed.`;
+    const text = `The ${this.nameOf(mr.iid)} (${mr.source_branch}) is behind origin/${mr.target_branch}. Fetch, rebase ${mr.source_branch} on origin/${mr.target_branch}, resolve the conflicts if any, run the checks, then push with --force-with-lease. Tell me what you changed.`;
     this.rebasing = true;
     this.say(`Asking ${this.agentName()} to rebase ${mr.source_branch}…`, cx);
     cx.spawn(async (cx) => {
@@ -2121,14 +1781,14 @@ export default class GitlabReview extends View {
     const name = `Review · ${path.split("/").pop()}`;
     const find = () => {
       for (const space of spaces()) {
-        const tab = space.tabs.find((x) => x.name === name && panes().some((p) => p.tab === x.id && p.mod === "gitlab-review"));
+        const tab = space.tabs.find((x) => x.name === name && panes().some((p) => p.tab === x.id && p.mod === "review"));
         if (tab) return { space, tab };
       }
       return null;
     };
     let at = find();
     if (!at) {
-      await this.openModTab(cx, path, { name, mod: "gitlab-review", props: { cwd: path, local: true } }, created);
+      await this.openModTab(cx, path, { name, mod: "review", props: { cwd: path, local: true } }, created);
       for (let i = 0; i < 60 && !(at = find()); i++) await this.wait(cx, 50);
     }
     if (!at) throw new Error(`the review of ${path.split("/").pop()} didn't open`);
@@ -2193,7 +1853,6 @@ export default class GitlabReview extends View {
   async handToClaude(text, cx) {
     await this.agentOnBranch(cx, this.details[this.iid].mr, text, () => text);
   }
-
 
   ask(cx) {
     const d = this.details[this.iid], q = this.draft.value().trim();
@@ -2268,23 +1927,13 @@ export default class GitlabReview extends View {
     }
     if (this.searchFocused) {
       if (k === "escape") { this.closeSearch(cx); cx.stop_propagation(); }
-      else if ((k === "down" || k === "up") && !this.iid) { const n = this.listed().length; this.anchor = null; this.sel = Math.max(0, Math.min(n - 1, this.sel + (k === "down" ? 1 : -1))); cx.notify(); cx.stop_propagation(); }
+      else if ((k === "down" || k === "up") && !this.iid) { const n = this.listed().length; this.sel = Math.max(0, Math.min(n - 1, this.sel + (k === "down" ? 1 : -1))); cx.notify(); cx.stop_propagation(); }
       else if (k === "down" || k === "up") { this.handle.focus(); cx.notify(); }
-      return;
-    }
-    if (this.titleFocused) {
-      if (k === "escape") { this.cancelTitle(cx); cx.stop_propagation(); }
       return;
     }
     if (this.noteFocused) {
       if (k === "cmd-enter" || k === "ctrl-enter") { this.saveNote(cx); cx.stop_propagation(); }
       else if (k === "escape") { this.noteEdit = null; this.handle.focus(); cx.notify(); cx.stop_propagation(); }
-      return;
-    }
-    if (this.descFocused) {
-      if (this.mentionKey(k, cx)) { cx.stop_propagation(); return; }
-      if (k === "cmd-enter" || k === "ctrl-enter") { this.saveDescription(cx); cx.stop_propagation(); }
-      else if (k === "escape") { this.handle.focus(); cx.stop_propagation(); }
       return;
     }
     if (k === "/" || k === "cmd-f" || k === "ctrl-f") { this.openSearch(cx); cx.stop_propagation(); return; }
@@ -2327,30 +1976,24 @@ export default class GitlabReview extends View {
       "shift-space": () => inCode && this.moveCursor(-this.codePage(), cx),
       c: () => (inCode && this.cursor !== null ? this.aimCursor(cx) : this.aim(this.target, cx)),
       g: () => this.openClaude(cx),
-      i: () => !this.local && this.toggleIgnore(this.iid, cx),
       o: () => this.details[this.iid]?.mr.web_url && cx.open_url(this.details[this.iid].mr.web_url),
       e: () => (this.editor ? this.openEditor(this.editor, cx, this.fileTarget()) : this.fileTarget() ? this.toggleFileMenu(cx) : this.toggleEditorMenu(cx)),
       "shift-e": () => this.toggleEditorMenu(cx),
       s: () => this.tab === "changes" && this.toggleSplit(cx),
       v: () => { const f = this.tab === "changes" && this.currentFile(); if (f) this.toggleViewed(this.details[this.iid], f, cx, true); },
-      d: () => this.tab === "description" && this.editDescription(cx),
       "shift-d": () => this.toggleDraft(cx),
       y: () => { const f = this.tab === "changes" && this.currentFile(); if (f) this.copy(f.new_path, cx); },
       q: () => this.dismiss(),
     } : {
-      escape: () => { if (this.anchor !== null && this.anchor !== undefined) { this.anchor = null; cx.notify(); } else this.dismiss(); },
+      escape: () => this.dismiss(),
       q: () => this.dismiss(),
-      down: () => { this.anchor = null; this.sel = Math.min(shown.length - 1, this.sel + 1); cx.notify(); },
-      up: () => { this.anchor = null; this.sel = Math.max(0, this.sel - 1); cx.notify(); },
-      "shift-down": () => this.extend(1, cx),
-      "shift-up": () => this.extend(-1, cx),
+      down: () => { this.sel = Math.min(shown.length - 1, this.sel + 1); cx.notify(); },
+      up: () => { this.sel = Math.max(0, this.sel - 1); cx.notify(); },
       left: () => this.foldKey(false, cx),
       right: () => this.foldKey(true, cx),
       enter: () => shown[this.sel] && this.open(shown[this.sel].m.iid, cx),
-      i: () => this.ignorePicked(cx),
-      m: () => this.toggleMerged(cx),
-      1: () => this.setListTab(LIST_TABS[0], cx), 2: () => this.setListTab(LIST_TABS[1], cx), 3: () => this.setListTab(LIST_TABS[2], cx), 4: () => this.setListTab(LIST_TABS[3], cx),
-      p: () => this.openPeople("author", cx),
+      1: () => this.setListTab(LIST_TABS[0], cx), 2: () => this.setListTab(LIST_TABS[1], cx),
+      p: () => this.openPeople(cx),
       tab: () => this.setListTab(LIST_TABS[(LIST_TABS.indexOf(this.listTab) + 1) % LIST_TABS.length], cx),
       "shift-tab": () => this.setListTab(LIST_TABS[(LIST_TABS.indexOf(this.listTab) + LIST_TABS.length - 1) % LIST_TABS.length], cx),
       r: () => this.reload(cx),
@@ -2521,7 +2164,7 @@ export default class GitlabReview extends View {
     if (this.local) return split(await fs.readFile(`${this.top}/${file.new_path}`, "utf8"));
     const ref = this.details[this.iid].mr.diff_refs.head_sha, key = `${ref}:${file.new_path}`;
     if (!this.sources.has(key)) {
-      const p = gl.raw(this.top, file.new_path, ref).then(split);
+      const p = this.forge.raw(this.top, file.new_path, ref).then(split);
       p.catch(() => this.sources.delete(key));
       this.sources.set(key, p);
     }
@@ -2602,7 +2245,7 @@ export default class GitlabReview extends View {
       .when(!this.iid && Boolean(this.user), (el) => el.child(this.listTabs(t)))
       .child(this.iid ? this.mrView(t, d) : this.listView(t))
       .child(this.footer(t))
-      .when(!this.iid && this.peoplePick?.kind === "author", (el) => el.child(this.whoPop(t)))
+      .when(!this.iid && Boolean(this.peoplePick), (el) => el.child(this.whoPop(t)))
       .when(Boolean(this.toastText), (el) => el.child(this.toastView(t)))
       .when(Boolean(this.shortcuts), (el) => el.child(this.shortcutsModal(t)))
       .when(Boolean(this.spacePick), (el) => el.child(this.spacePickModal(t)));
@@ -2615,9 +2258,9 @@ export default class GitlabReview extends View {
       .child(h_flex().flex_1().min_w(0).gap(8).items_center()
         .child(this.remote
           ? div().id("h-iid").flex_none().font_semibold().cursor_pointer().hover((s) => s.text_color(t.accent))
-            .on_mouse_down("left", stop).on_click((_e, cx) => this.copy(`!${this.remote.iid}`, cx)).child(`!${this.remote.iid}`)
+            .on_mouse_down("left", stop).on_click((_e, cx) => this.copy(`${this.forge.info.sign}${this.remote.iid}`, cx)).child(`${this.forge.info.sign}${this.remote.iid}`)
           : div().flex_none().text_color(t.dim).child("Branch"))
-        .child(d && this.remote ? this.titleView(t, d.mr.title) : div().flex_1().min_w(0).truncate().child(d ? this.top.split("/").pop() : this.top ?? "")))
+        .child(d && this.remote ? div().flex_1().min_w(0).truncate().child(d.mr.title) : div().flex_1().min_w(0).truncate().child(d ? this.top.split("/").pop() : this.top ?? "")))
       .when(Boolean(d) && Boolean(this.iid), (el) => el.child(this.tabPills(t, d, true)))
       .child(h_flex().flex_1().min_w(0).gap(8).items_center().justify_end()
         .when(busy, (el) => el.child(this.spinner(t)))
@@ -2631,11 +2274,10 @@ export default class GitlabReview extends View {
       .when(Boolean(this.iid), (el) => el.child(this.button(t, "h-back", "← Back", (cx) => this.back(cx))))
       .when(!this.iid, (el) => el.child(div().text_size(14).font_semibold().child("To review")))
       .when(Boolean(this.iid), (el) => el.child(div().id("h-iid").text_size(14).font_semibold().cursor_pointer().hover((s) => s.text_color(t.accent))
-        .on_mouse_down("left", stop).on_click((_e, cx) => this.copy(`!${this.iid}`, cx)).child(`!${this.iid}`)))
-      .when(Boolean(d), (el) => el.child(this.titleView(t, d.mr.title)))
+        .on_mouse_down("left", stop).on_click((_e, cx) => this.copy(`${this.forge.info.sign}${this.iid}`, cx)).child(`${this.forge.info.sign}${this.iid}`)))
+      .when(Boolean(d), (el) => el.child(div().flex_1().min_w(0).truncate().child(d.mr.title)))
       .when(!d, (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(this.project?.path_with_namespace ?? "")))
       .when(busy, (el) => el.child(this.spinner(t)))
-      .when(Boolean(d) && Boolean(this.ignored[this.iid]), (el) => el.child(this.chip(t, "ignored")))
       .when(!d, (el) => el.child(this.iconButton(t, "h-refresh", "↻", (cx) => this.reload(cx))))
       .when(Boolean(props()?.overlay), (el) => el.child(this.iconButton(t, "h-close", svg(`${ICON}/close.svg`).size(13), () => this.dismiss())));
   }
@@ -2701,7 +2343,6 @@ export default class GitlabReview extends View {
       mr.web_url && ["Open in the browser", (cx) => cx.open_url(mr.web_url)],
       mr.web_url && ["Copy the link", (cx) => this.copy(mr.web_url, cx)],
       [this.openingEditor ? "Opening the editor…" : "Open in an editor…", null, !this.openingEditor],
-      !this.local && [this.ignored[this.iid] ? "Restore" : "Ignore", (cx) => this.toggleIgnore(this.iid, cx)],
       ["Search", (cx) => this.openSearch(cx)],
       ["Reload", (cx) => this.reload(cx)],
     ].filter(Boolean);
@@ -2787,24 +2428,22 @@ export default class GitlabReview extends View {
 
   shortcutRows() {
     const agent = this.agentName();
-    if (this.descFocused) return [["⌘↵", "Save the description"], ["Esc", "Leave the editor (Cancel drops the changes)"]];
     if (this.composing && this.local) return [["⌘↵", "Add to your review"], ["Esc", "Leave"]];
     if (this.composing) return [["⌘↵", "Add to your review (pending)"], ["⌥↵", `Ask ${agent} (private)`], ["Esc", "Leave"]];
     if (this.searchFocused) return [["Type", "Filter what's loaded"], ["Enter", "Keep the search"], ["Esc", "Clear"]];
     const code = [["↑ ↓", "Files, or lines in the code"], ["→ / ←", "Into the code / back"], ["fn↑↓ ⌥↑↓", "8 lines"], ["⇧↑↓", "Select lines"], ["Space", "Page down"]];
     if (this.local) {
       return [["1–2 Tab", "Overview or Changes"], ...code, ["c", "Comment"], ["⌘↵", "Add to your review"], ["a", `Send the review to ${agent}`],
-        ["s", "Split / unified"], ["v", "Viewed"], ["d", "Edit the description"], ["⇧D", "Draft / ready"], ["e", "Editor (in Changes, the file at the cursor)"], ["/", "Search"], ["⌘R", "Refresh"]];
+        ["s", "Split / unified"], ["v", "Viewed"], ["⇧D", "Draft / ready"], ["e", "Editor (in Changes, the file at the cursor)"], ["/", "Search"], ["⌘R", "Refresh"]];
     }
     if (this.iid) {
       return [["/ ⌘F", "Search (Enter lists the matches in the code)"], ["1–2 Tab ⇧Tab", "Overview or Changes"], ...code, ["c", "Comment or write"],
         ["click", "Put the cursor on a line"], ["⇧click", "Select lines"], ["double-click", "Comment a line"],
-        ["s", "Split / unified"], ["v", "Viewed"], ["y", "Copy the file's path"], ["d", "Edit the description"], ["⇧D", "Draft / ready"],
-        ["g", `Ask ${agent}`], ["i", "Ignore"], ["o", "Open in the browser"], ["e", "Editor (in Changes, the file at the cursor)"], ["⇧E", "Pick the editor"], ["⌘R", "Refresh"], ["Esc", "Back"]];
+        ["s", "Split / unified"], ["v", "Viewed"], ["y", "Copy the file's path"], ["⇧D", "Draft / ready"],
+        ["g", `Ask ${agent}`], ["o", "Open in the browser"], ["e", "Editor (in Changes, the file at the cursor)"], ["⇧E", "Pick the editor"], ["⌘R", "Refresh"], ["Esc", "Back"]];
     }
-    if (this.picked().length > 1) return [["i", `Ignore or restore the ${this.picked().length} selected`], ["Esc", "Unselect"]];
-    return [["1–4 Tab ⇧Tab", "Filters"], ["p", "Whose merge requests"], ["/", "Search"], ["↑ ↓", "Move"], ["← →", "Fold or open a stack"], ["⇧↑↓", "Select several"],
-      ["Enter", "Open"], ["i", "Ignore or restore"], ["⌘R", "Refresh"], ["Esc", "Close"]];
+    return [["1–2 Tab ⇧Tab", "Filters"], ["p", `Whose ${this.forge.info.what}s`], ["/", "Search"], ["↑ ↓", "Move"], ["← →", "Fold or open a stack"], 
+      ["Enter", "Open"], ["⌘R", "Refresh"], ["Esc", "Close"]];
   }
 
   footer(t) {
@@ -2858,7 +2497,7 @@ export default class GitlabReview extends View {
       .child(kbd(label));
   }
 
-  // The pipeline of a row: a click opens it on GitLab, not the merge request.
+  // The pipeline of a row: a click opens it in the browser, not the merge request.
   pipelineCell(t, m, health, color, w) {
     const host = String(m.web_url ?? "").match(/^https?:\/\/[^/]+/)?.[0];
     const url = host && health.pipelinePath ? `${host}${health.pipelinePath}` : String(m.web_url ?? "").replace(/\/?$/, "/pipelines");
@@ -2878,7 +2517,6 @@ export default class GitlabReview extends View {
       .child(div().flex_1().min_w(0).truncate().child(health.pipeline))
       .child(div().flex_none().text_color(t.dim).child("↗"));
   }
-
 
   chip(t, text, color) {
     return div().flex_none().h(20).px(8).rounded(10).border_1().border_color(color ?? t.border).text_size(11).text_color(color ?? t.muted).child(text);
@@ -2918,11 +2556,8 @@ export default class GitlabReview extends View {
     if (this.source(this.listTab) === null) return this.waiting(t);
     const who = this.someone?.name;
     const empty = q ? "No match"
-      : this.listTab === "authored" ? (who ? `${who} has no open merge request here` : "You have no open merge request here")
-      : this.listTab === "ignored" ? "Nothing ignored: i on a merge request puts it here"
-      : this.listTab === "merged" ? (who ? `No merged merge request ${who} reviewed` : "No merged merge request you reviewed")
-      : this.source("review").length ? "Nothing left: everything else is ignored"
-      : who ? `No open merge request waits on ${who}'s review here` : "No open merge request waits on your review here";
+      : this.listTab === "authored" ? (who ? `${who} has no open ${this.forge.info.what} here` : `You have no open ${this.forge.info.what} here`)
+      : who ? `No open ${this.forge.info.what} waits on ${who}'s review here` : `No open ${this.forge.info.what} waits on your review here`;
     if (!rows.length) items.push(div().px(16).py(10).text_size(12).text_color(t.dim).child(empty));
     return v_flex().flex_1().min_h(0)
       .when(rows.length > 0, (el) => el.child(this.listHeader(t, stacks)))
@@ -2931,7 +2566,7 @@ export default class GitlabReview extends View {
 
   // The list is a table: one column per kind of tag, named in the header.
   cols() {
-    return { iid: 60, activity: 170, review: 116, pipeline: 120, approvals: 84, author: 120, when: 52, action: 64 };
+    return { iid: 60, activity: 170, review: 116, pipeline: 120, approvals: 84, author: 120, when: 52 };
   }
 
   listHeader(t, stacks) {
@@ -2939,21 +2574,20 @@ export default class GitlabReview extends View {
     const head = (w, text) => div().w(w).flex_none().truncate().child(text);
     return h_flex().flex_none().mx(6).px(10).h(28).gap(10).items_center().border_b(1).border_color(t.border)
       .text_size(10.5).font_semibold().text_color(t.dim)
-      .child(head(c.iid, "MR"))
+      .child(head(c.iid, this.forge.info.short))
       .child(div().flex_1().min_w(0).when(stacks, (el) => el.pl(64)).child("TITLE"))
       .child(head(c.activity, "ACTIVITY"))
       .child(head(c.review, this.someone ? "MY REVIEW" : "YOUR REVIEW"))
-      .child(head(c.pipeline, "PIPELINE"))
+      .child(head(c.pipeline, this.forge.info.pipeline.toUpperCase()))
       .child(head(c.approvals, "APPROVALS"))
       .child(head(c.author, "AUTHOR"))
-      .child(head(c.when, this.listTab === "merged" ? "MERGED" : "UPDATED"))
-      .child(div().w(c.action).flex_none());
+      .child(head(c.when, "UPDATED"));
   }
 
-  mrRow(t, { m, ignored, merged, own, depth = 0, kids = 0, folded = false, stackedOn = null }, n, stacks = false) {
+  mrRow(t, { m, own, depth = 0, kids = 0, folded = false, stackedOn = null }, n, stacks = false) {
     const c = this.cols();
-    const on = this.inPick(n);
-    const raw = merged ? { kind: "seen", at: null } : this.news(m);
+    const on = n === this.sel;
+    const raw = this.news(m);
     const nw = own && raw.kind === "new" ? { kind: "seen", at: null } : own && raw.kind === "updated" ? { ...raw, commits: false } : raw;
     const health = this.health[m.iid] ?? null;
     const pipeColor = { success: t.done, failed: t.blocked, canceled: t.dim, running: t.accent, pending: t.accent };
@@ -2972,16 +2606,15 @@ export default class GitlabReview extends View {
       ].filter(Boolean) : [];
     const none = (w) => div().w(w).flex_none().text_size(11.5).text_color(t.dim).child("—");
     const text = (w, value, color) => div().w(w).flex_none().truncate().text_size(11.5).text_color(color).child(value);
-    const approvals = !health ? null : health.approved ? ["approved", t.done] : [`${health.left} left`, t.muted];
+    const approvals = !health ? null : health.approved ? ["approved", t.done] : health.left === null ? null : [`${health.left} left`, t.muted];
     return h_flex().id(`mr-${m.iid}`).mx(6).px(10).h(38).gap(10).items_center().rounded(6).cursor_pointer()
       .when(on, (el) => el.bg(t.selected)).hover((s) => s.bg(on ? t.selected : t.hover))
       .on_mouse_down("left", stop)
-      .on_click((e, cx) => { if (n === this.sel || e.click_count === 2) this.open(m.iid, cx); else { this.anchor = null; this.sel = n; cx.notify(); } })
-      .when(ignored, (el) => el.opacity(0.55))
+      .on_click((e, cx) => { if (n === this.sel || e.click_count === 2) this.open(m.iid, cx); else { this.sel = n; cx.notify(); } })
       .child(h_flex().w(c.iid).flex_none().child(div().id(`mr-iid-${m.iid}`).text_size(11.5).text_color(t.dim).cursor_pointer().hover((s) => s.text_color(t.accent))
-        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.copy(`!${m.iid}`, cx); }).child(`!${m.iid}`)))
+        .on_mouse_down("left", stop).on_click((_e, cx) => { cx.stop_propagation(); this.copy(`${this.forge.info.sign}${m.iid}`, cx); }).child(`${this.forge.info.sign}${m.iid}`)))
       .child(h_flex().flex_1().min_w(0).h_full().gap(8).items_center()
-        .child(div().w(8).h(8).flex_none().rounded(4).when(unread && !ignored, (el) => el.bg(t.accent)))
+        .child(div().w(8).h(8).flex_none().rounded(4).when(unread, (el) => el.bg(t.accent)))
         .when(depth > 0, (el) => el.child(h_flex().w(depth * 26).flex_none().justify_end()
           .child(svg(`${ICON}/stacked.svg`).size(20).flex_none().text_color(t.accent))))
         .when(stacks, (el) => el.child(kids ? h_flex().id(`mr-fold-${m.iid}`).w(54).h(28).flex_none().px(7).gap(4).items_center().justify_center().rounded(5)
@@ -2994,8 +2627,8 @@ export default class GitlabReview extends View {
           : div().w(54).flex_none()))
         .when(m.draft, (el) => el.child(this.chip(t, "draft")))
         .child(div().flex_1().min_w(0).truncate().when(unread, (el) => el.font_semibold())
-          .text_color(ignored || !unread ? t.muted : t.foreground).child(m.title))
-        .when(Boolean(stackedOn), (el) => el.child(this.chip(t, this.stackParents[stackedOn] ? `on !${this.stackParents[stackedOn].iid}` : `on ${stackedOn}`, t.accent)))
+          .text_color(!unread ? t.muted : t.foreground).child(m.title))
+        .when(Boolean(stackedOn), (el) => el.child(this.chip(t, this.stackParents[stackedOn] ? `on ${this.forge.info.sign}${this.stackParents[stackedOn].iid}` : `on ${stackedOn}`, t.accent)))
         .when(Boolean(health?.conflicts || m.has_conflicts), (el) => el.child(this.chip(t, "conflicts", t.blocked))))
       .child(activity.length ? text(c.activity, activity.join(" · "), t.accent).font_semibold()
         : none(c.activity))
@@ -3003,12 +2636,7 @@ export default class GitlabReview extends View {
       .child(health?.pipeline ? this.pipelineCell(t, m, health, pipeColor[health.pipeline] ?? t.muted, c.pipeline) : none(c.pipeline))
       .child(approvals ? text(c.approvals, approvals[0], approvals[1]) : none(c.approvals))
       .child(text(c.author, own ? "you" : who(m.author), t.muted))
-      .child(text(c.when, ago(merged ? m.merged_at : m.updated_at), t.dim))
-      .child(!merged && !own ? h_flex().id(`mr-ig-${m.iid}`).w(c.action).h(22).flex_none().justify_center().items_center().rounded(5).border_1().border_color(t.border)
-        .text_size(11).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
-        .on_mouse_down("left", stop)
-        .on_click((_e, cx) => { cx.stop_propagation(); if (on && this.picked().length > 1) this.ignorePicked(cx); else { this.anchor = null; this.toggleIgnore(m.iid, cx); } })
-        .child(ignored ? "Restore" : "Ignore") : div().w(c.action).flex_none());
+      .child(text(c.when, ago(m.updated_at), t.dim));
   }
 
   // Overview / Changes, as pills; on a local branch they sit on the header's line.
@@ -3054,7 +2682,7 @@ export default class GitlabReview extends View {
   person(t, u, right = null) {
     const me = u.username === this.user?.username;
     return h_flex().id(`sp-${u.username}`).w_full().h(26).gap(8).items_center().cursor_pointer().hover((s) => s.opacity(0.8))
-      .on_mouse_down("left", stop).on_click((_e, cx) => cx.open_url(`https://gitlab.com/${u.username}`))
+      .on_mouse_down("left", stop).on_click((_e, cx) => cx.open_url(`${this.host(this.details[this.iid])}/${u.username}`))
       .child(this.avatar(t, u.name ?? u.username))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(me ? t.accent : t.foreground).when(me, (el) => el.font_semibold())
         .child(me ? `${u.name ?? u.username} (you)` : u.name ?? u.username))
@@ -3122,7 +2750,7 @@ export default class GitlabReview extends View {
       .child(h_flex().id("pipe-open").gap(6).items_center().text_size(12).cursor_pointer().hover((s) => s.text_color(t.accent))
         .on_mouse_down("left", stop).on_click((_e, cx) => this.openLink(pipe.web_url ?? `${mr.web_url}/pipelines`, cx))
         .child(circle(st, 16))
-        .child(div().text_color(this.jobLook(t, st)[1]).child(`Pipeline ${st.replace(/_/g, " ")}`))
+        .child(div().text_color(this.jobLook(t, st)[1]).child(`${this.forge.info.pipeline} ${st.replace(/_/g, " ")}`))
         .child(div().text_color(t.dim).child(`#${pipe.id} ↗`)))
       .when(this.jobs[this.iid]?.id !== pipe.id, (el) => el.child(h_flex().gap(6).items_center().children([0, 1, 2, 3, 4].map(() => this.skeleton(t, 18, 18, 9)))))
       .when(stages.length > 0, (el) => el.child(h_flex().gap(0).items_center().flex_wrap()
@@ -3186,7 +2814,6 @@ export default class GitlabReview extends View {
     return look[st] ?? ["created", t.dim];
   }
 
-
   sideLink(t, id, label, action, on = false) {
     return div().id(id).flex_none().py(1).text_size(11).font_normal().cursor_pointer()
       .text_color(on ? t.accent : t.muted).hover((s) => s.text_color(t.foreground))
@@ -3198,7 +2825,7 @@ export default class GitlabReview extends View {
     const row = (m, depth, current) => h_flex().id(`stk-${m.iid}`).w_full().gap(6).items_center().text_size(12).pl(depth * 10).py(2).rounded(5)
       .when(current, (el) => el.bg(t.selected))
       .when(!current, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)).on_mouse_down("left", stop).on_click((_e, cx) => this.openStackBranch(m, cx)))
-      .when(m.iid !== "local", (el) => el.child(div().flex_none().text_color(t.dim).child(`!${m.iid}`)))
+      .when(m.iid !== "local", (el) => el.child(div().flex_none().text_color(t.dim).child(`${this.forge.info.sign}${m.iid}`)))
       .child(div().flex_1().min_w(0).truncate().text_color(current ? t.foreground : t.accent).child(m.title))
       .when(Boolean(m.draft), (el) => el.child(this.chip(t, "draft")));
     const chain = [...below.map((m) => row(m, 0, false)), row(d.mr, 0, true), ...above.map((m) => row(m, Math.min(m.depth - 1, 4), false))];
@@ -3244,16 +2871,15 @@ export default class GitlabReview extends View {
         .when(mr.state === "opened" && mr.diverged_commits_count > 0, (el) => el.child(h_flex().gap(6).items_center().flex_wrap()
           .child(this.chip(t, `${mr.diverged_commits_count} commit${mr.diverged_commits_count > 1 ? "s" : ""} behind ${mr.target_branch}`, t.blocked))
           .child(this.agentButton(t, "sa-rebase", this.rebasing ? "Asking…" : `Ask ${this.agentName()} to rebase`, (cx) => this.askRebase(cx), !this.rebasing))))
-      : v_flex().w_full().gap(8).child(none(d.status?.pushed ? "No merge request for this branch yet" : "Not pushed yet, no merge request"))
+      : v_flex().w_full().gap(8).child(none(d.status?.pushed ? `No ${this.forge.info.what} for this branch yet` : `Not pushed yet, no ${this.forge.info.what}`))
         .when(this.local && !this.remote && Boolean(mr.source_branch) && mr.source_branch !== String(d.base ?? "").replace(/^origin\//, ""), (el) =>
-          el.child(h_flex().child(this.button(t, "sa-create-mr", this.creatingMr ? "Opening…" : d.status?.pushed ? "Open a draft MR" : "Push and open a draft MR", (cx) => this.createMr(cx), true, !this.creatingMr))));
+          el.child(h_flex().child(this.button(t, "sa-create-mr", this.creatingMr ? "Opening…" : d.status?.pushed ? `Open a draft ${this.forge.info.short}` : `Push and open a draft ${this.forge.info.short}`, (cx) => this.createMr(cx), true, !this.creatingMr))));
     const side = v_flex().id("mr-side").w(SIDEBAR_W).flex_none().min_h(0).border_l(1).border_color(t.border).bg(t.surface).overflow_y_scrollbar()
       .px(12).py(12).gap(16)
       .child(this.sideSection(t, "Status", null, status))
       .when(Boolean(mr.source_branch), (el) => el.child(this.branchSection(t, mr, d)))
       .when(Boolean(d.linear?.length), (el) => el.child(this.linearSection(t, d.linear)))
-      .child(h_flex().w_full().gap(6).child(this.actionsButton(t, d))
-        .when(real && this.descEdit?.iid !== mr.iid, (el) => el.child(this.button(t, "desc-edit", "Edit description  d", (cx) => this.editDescription(cx)))));
+      .child(h_flex().w_full().gap(6).child(this.actionsButton(t, d)));
     if (!real) {
       return side.when(Boolean(d.stack), (el) => el.child(this.stackSection(t, d)));
     }
@@ -3271,35 +2897,20 @@ export default class GitlabReview extends View {
     };
     const required = s.approvalsRequired ?? 0, left = s.approvalsLeft ?? 0;
     const approvedBy = s.reviewers.filter((r) => r.approved).length;
-    const approvals = required > 0
+    const green = s.approved ?? (left === 0 && (required > 0 || approvedBy > 0));
+    const approvals = s.approvals ?? (required > 0
       ? (left === 0 ? `Approved · ${approvedBy} approval${approvedBy === 1 ? "" : "s"}` : `${required - left} of ${required} approvals · ${left} more needed`)
-      : approvedBy ? `${approvedBy} approval${approvedBy === 1 ? "" : "s"}, none required` : "No approval required";
-    const editable = mr.state === "opened" && Boolean(this.project);
-    const peopleSection = (kind, title, right) => {
-      const open = this.peoplePick?.kind === kind;
-      const me = this.user?.username;
-      const mine = s[kind].some((u) => u.username === me);
-      return this.sideSection(t, title, s[kind].length || null,
-        v_flex().w_full().gap(6).when(open, (el) => el.child(this.peoplePicker(t))).child(people(s[kind], right))
-          .when(editable && !open && !mine && Boolean(me), (el) => el.child(h_flex().child(this.sideLink(t, `sp-me-${kind}`, kind === "reviewers" ? "Add yourself" : "Assign yourself",
-            (cx) => this.togglePerson(kind, { username: me, name: this.user.name ?? me, on: false }, cx))))),
-        editable ? this.sideLink(t, `sp-edit-${kind}`, open ? "Done" : "Edit", (cx) => this.openPeople(kind, cx), open) : null);
-    };
+      : approvedBy ? `${approvedBy} approval${approvedBy === 1 ? "" : "s"}, none required` : "No approval required");
     return side
       .when(Boolean(d.stack), (el) => el.child(this.stackSection(t, d)))
-      .child(peopleSection("assignees", "Assignees"))
-      .child(peopleSection("reviewers", "Reviewers", (r) => editable && r.id && r.username !== this.user?.username && REVIEWED_STATES.has(r.state)
-        ? h_flex().flex_none().gap(6).items_center().child(reviewState(r))
-          .child(this.sideLink(t, `sp-rereview-${r.username}`, "Re-request", (cx) => this.rerequestReview(r, cx)))
-        : reviewState(r)))
-      .child(this.sideSection(t, "Approvals", null, div().text_size(12).text_color(left === 0 && (required > 0 || approvedBy) ? t.done : t.muted).child(approvals)))
+      .child(this.sideSection(t, "Assignees", s.assignees.length || null, people(s.assignees)))
+      .child(this.sideSection(t, "Reviewers", s.reviewers.length || null, people(s.reviewers, reviewState)))
+      .child(this.sideSection(t, "Approvals", null, div().text_size(12).text_color(green ? t.done : t.muted).child(approvals)))
       .child(this.sideSection(t, "Labels", s.labels.length || null,
-        v_flex().w_full().gap(6).when(this.peoplePick?.kind === "labels", (el) => el.child(this.peoplePicker(t)))
-          .child(s.labels.length ? h_flex().w_full().gap(5).flex_wrap().children(s.labels.map((l) => this.labelPill(t, l))) : none("None")),
-        editable ? this.sideLink(t, "sp-edit-labels", this.peoplePick?.kind === "labels" ? "Done" : "Edit", (cx) => this.openPeople("labels", cx), this.peoplePick?.kind === "labels") : null))
+        s.labels.length ? h_flex().w_full().gap(5).flex_wrap().children(s.labels.map((l) => this.labelPill(t, l))) : none("None")))
       .child(this.sideSection(t, "Participants", s.participants.length || null,
         s.participants.length ? h_flex().w_full().gap(4).flex_wrap().children(s.participants.map((u) =>
-          div().id(`spa-${u.username}`).tooltip(u.name ?? u.username).cursor_pointer().on_mouse_down("left", stop).on_click((_e, cx) => cx.open_url(`https://gitlab.com/${u.username}`))
+          div().id(`spa-${u.username}`).tooltip(u.name ?? u.username).cursor_pointer().on_mouse_down("left", stop).on_click((_e, cx) => cx.open_url(`${this.host(this.details[this.iid])}/${u.username}`))
             .child(this.avatar(t, u.name ?? u.username, 24)))) : none("None")));
   }
 
@@ -3315,13 +2926,13 @@ export default class GitlabReview extends View {
       const th = d.threads.find((y) => y.id === x.discussion_id);
       return th ? `Reply to ${who(humanNotes(th)[0]?.author)}` : "Reply in a thread";
     }
-    return this.local ? "General comment" : "Comment on the merge request";
+    return this.local ? "General comment" : `Comment on the ${this.forge.info.what}`;
   }
 
   draftView(t, d, x, forClaude = false) {
     return v_flex().id(`dr-${x.id}`).gap(8).p(12).rounded(8).border_1().border_color(t.accent).bg(t.surface)
       .child(h_flex().gap(8).items_center().text_size(11)
-        .child(this.chip(t, forClaude ? "in your review" : "pending on GitLab", t.accent))
+        .child(this.chip(t, forClaude ? "in your review" : this.forge.info.pending, t.accent))
         .child(div().flex_1().min_w(0).truncate().font_family(MONO).text_color(t.muted).child(this.draftWhere(d, x)))
         .child(this.button(t, `dr-del-${x.id}`, "Cancel", (cx) => (forClaude ? this.removeNote(x.id, cx) : cx.spawn(async (cx) => this.removeDraft(x.id, cx))))))
       .child(TextView.markdown(`dr-body-${x.id}`, x.note ?? "").selectable());
@@ -3392,22 +3003,20 @@ export default class GitlabReview extends View {
     if (d.mr.state === "local") {
       const st = d.status;
       return v_flex().id("glr-desc").flex_1().min_h(0).p(16).pb(120).gap(10).overflow_y_scrollbar()
-        .child(div().text_size(14).font_semibold().child(st?.pushed ? "No merge request for this branch yet" : "Not pushed yet, no merge request"))
+        .child(div().text_size(14).font_semibold().child(st?.pushed ? `No ${this.forge.info.what} for this branch yet` : `Not pushed yet, no ${this.forge.info.what}`))
         .child(div().text_size(12.5).text_color(t.muted).child(`${d.mr.source_branch} against ${d.base ?? "master"}: ${d.files.length} file${d.files.length === 1 ? "" : "s"} changed${st?.ahead ? `, ${st.ahead} commit${st.ahead > 1 ? "s" : ""}` : ""}${st?.dirty ? `, ${st.dirty} not committed` : ""}.`))
-        .child(div().text_size(12).text_color(t.dim).child(`Comments on the code go to ${this.agentName()} here (c, then a). Once the branch has a merge request, its description, threads and review show up in this same view.`))
+        .child(div().text_size(12).text_color(t.dim).child(`Comments on the code go to ${this.agentName()} here (c, then a). Once the branch has a ${this.forge.info.what}, its description, threads and review show up in this same view.`))
         .children(this.discussion(t, d));
     }
-    if (this.descEdit?.iid === d.mr.iid) return this.descriptionEditor(t, d);
     const q = this.q();
     const text = q ? this.descBlocks(d).join("\n\n---\n\n") || "_No match in the description_" : d.mr.description?.trim() || "_No description_";
     return v_flex().id("glr-desc").flex_1().min_h(0).p(16).pb(120).gap(14).overflow_y_scrollbar()
-      .when(!q && Boolean(d.awards), (el) => el.child(this.reactionsRow(t, `mr-${d.mr.iid}`, d.awards.mrId, d.awards.mr)))
       .children(this.markdownView(t, `desc-${d.mr.iid}-${q}`, text, d))
       .children(this.discussion(t, d));
   }
 
   noteView(t, n, key, x = null, avatar = true) {
-    const mine = Boolean(x) && Boolean(this.draftable()) && n.author?.username === this.user?.username;
+    const mine = Boolean(x) && Boolean(this.draftable()) && n.author?.username === this.user?.username && !n.fixed;
     const editing = this.noteEdit?.id === n.id;
     const link = (id, label, action, color = t.dim) => div().id(id).text_size(11).text_color(color).cursor_pointer().hover((s) => s.text_color(t.foreground))
       .on_mouse_down("left", stop).on_click((_e, cx) => action(cx)).child(label);
@@ -3426,51 +3035,13 @@ export default class GitlabReview extends View {
         .child(h_flex().gap(6).justify_end()
           .child(this.button(t, `${key}-cancel`, "Cancel  Esc", (cx) => { this.noteEdit = null; this.handle.focus(); cx.notify(); }))
           .child(this.button(t, `${key}-save`, "Save  ⌘↵", (cx) => this.saveNote(cx), true)))))
-      .when(!editing, (el) => el.children(this.markdownView(t, key, n.body ?? "", this.details[this.iid])))
-      .when(Boolean(x) && !String(n.id).startsWith("pending-"), (el) => el.child(this.reactionsRow(t, key, `gid://gitlab/Note/${n.id}`, this.details[this.iid]?.awards?.notes?.[String(n.id)] ?? [])));
+      .when(!editing, (el) => el.children(this.markdownView(t, key, n.body ?? "", this.details[this.iid])));
     if (!avatar) return note;
     return h_flex().items_start().gap(8).child(this.avatar(t, n.author?.name ?? n.author?.username, 24)).child(note);
   }
 
-  reactionsRow(t, key, awardable, list) {
-    const me = this.user?.username;
-    const groups = new Map();
-    for (const a of list) groups.set(a.name, { emoji: a.emoji ?? a.name, users: [...(groups.get(a.name)?.users ?? []), a.username] });
-    const open = this.reactPick === key;
-    const pill = (id, label, on, action, title = null) => h_flex().id(id).h(20).px(6).gap(4).items_center().rounded(10).border_1().text_size(11).cursor_pointer()
-      .border_color(on ? t.accent : t.border).bg(on ? t.selected : t.popover).hover((s) => s.bg(t.hover))
-      .on_mouse_down("left", stop).on_click((_e, cx) => action(cx)).child(label).when(Boolean(title), (el) => el.child(div().text_color(t.dim).child(title)));
-    return h_flex().gap(4).items_center().flex_wrap()
-      .children([...groups].map(([name, g]) => pill(`${key}-r-${name}`, g.emoji, g.users.includes(me), (cx) => this.toggleReaction(awardable, name, g.emoji, cx), String(g.users.length))))
-      .when(Boolean(this.details[this.iid]?.awards), (el) => el.child(pill(`${key}-r-add`, open ? "×" : "☺ +", open, (cx) => { this.reactPick = open ? null : key; cx.notify(); })))
-      .when(open, (el) => el.children(REACTIONS.filter(([name]) => !groups.has(name)).map(([name, emoji]) =>
-        pill(`${key}-rp-${name}`, emoji, false, (cx) => { this.reactPick = null; this.toggleReaction(awardable, name, emoji, cx); }))));
-  }
-
-  toggleReaction(awardable, name, emoji, cx) {
-    const d = this.details[this.iid];
-    if (!d?.awards || !this.user) return;
-    const me = this.user.username;
-    const noteId = awardable.startsWith("gid://gitlab/Note/") ? awardable.split("/").pop() : null;
-    const list = noteId ? d.awards.notes[noteId] ?? [] : d.awards.mr;
-    const had = list.some((a) => a.name === name && a.username === me);
-    const next = had ? list.filter((a) => !(a.name === name && a.username === me)) : [...list, { name, emoji, username: me }];
-    const set = (value) => { if (noteId) d.awards.notes = { ...d.awards.notes, [noteId]: value }; else d.awards.mr = value; };
-    set(next);
-    cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        await gl.toggleAward(this.top, awardable, name);
-      } catch (e) {
-        set(list);
-        this.say(`Couldn't ${had ? "remove" : "add"} ${emoji}: ${e?.message ?? e}`, cx, "error");
-        cx.notify();
-      }
-    });
-  }
-
   editNote(n, cx) {
-    this.noteEdit = { id: n.id, original: n.body ?? "" };
+    this.noteEdit = { id: n.id, note: n, original: n.body ?? "" };
     this.noteDraft.set_value(n.body ?? "");
     cx.timer.after(0, () => this.noteDraft.focus());
     cx.notify();
@@ -3489,7 +3060,7 @@ export default class GitlabReview extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await gl.editNote(this.top, mr.iid, edit.id, body);
+        await this.forge.editNote(this.top, mr.iid, edit.note, body);
       } catch (e) {
         patch(edit.original);
         this.noteEdit = edit;
@@ -3517,7 +3088,7 @@ export default class GitlabReview extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await gl.deleteNote(this.top, mr.iid, n.id);
+        await this.forge.deleteNote(this.top, mr.iid, n);
       } catch (e) {
         x.notes = [...x.notes, n].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
         d.threads = before;
@@ -3525,52 +3096,6 @@ export default class GitlabReview extends View {
         cx.notify();
       }
     });
-  }
-
-  editTitle(cx) {
-    const mr = this.draftable();
-    if (!mr) return;
-    this.titleEdit = { iid: mr.iid, original: mr.title };
-    this.titleInput.set_value(mr.title);
-    cx.timer.after(0, () => this.titleInput.focus());
-    cx.notify();
-  }
-
-  cancelTitle(cx) {
-    this.titleEdit = null;
-    this.handle.focus();
-    cx.notify();
-  }
-
-  saveTitle(cx) {
-    const edit = this.titleEdit;
-    if (!edit) return;
-    const title = this.titleInput.value().trim();
-    this.titleEdit = null;
-    this.handle.focus();
-    if (!title || title === edit.original) { cx.notify(); return; }
-    this.patchMr(edit.iid, (m) => ({ ...m, title }));
-    this.say(`Title of !${edit.iid} saved`, cx, "success");
-    cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        await gl.setTitle(this.top, edit.iid, title);
-      } catch (e) {
-        this.patchMr(edit.iid, (m) => ({ ...m, title: edit.original }));
-        this.say(`Couldn't save the title: ${e?.message ?? e}`, cx, "error");
-        cx.notify();
-      }
-    });
-  }
-
-  titleView(t, title) {
-    if (this.titleEdit) {
-      return h_flex().flex_1().min_w(0).h(28).px(8).items_center().rounded(6).border_1().border_color(this.titleFocused ? t.accent : t.border).bg(t.background)
-        .on_mouse_down("left", stop).child(Input.new(this.titleInput).flex_1().h_full().text_size(13));
-    }
-    const editable = Boolean(this.draftable());
-    return div().id("h-title").flex_1().min_w(0).truncate().when(editable, (el) => el.cursor_text().hover((s) => s.text_color(t.accent)))
-      .on_mouse_down("left", stop).on_click((_e, cx) => { if (editable) this.editTitle(cx); }).child(title);
   }
 
   toggleResolve(x, cx) {
@@ -3584,41 +3109,12 @@ export default class GitlabReview extends View {
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        await gl.resolveDiscussion(this.top, mr.iid, x.id, resolved);
+        await this.forge.resolveDiscussion(this.top, mr.iid, x.id, resolved);
       } catch (e) {
         x.notes = before;
         this.say(`Couldn't ${resolved ? "resolve" : "reopen"} the thread: ${e?.message ?? e}`, cx, "error");
       } finally {
         x.resolving = false;
-        cx.notify();
-      }
-    });
-  }
-
-  applySuggestion(x, n, cx) {
-    const mr = this.draftable();
-    const pos = humanNotes(x)[0]?.position;
-    const m = String(n.body ?? "").match(SUGGESTION);
-    if (!mr || !m || !pos?.new_line || !pos.new_path || this.applying) return;
-    const above = Number(m[1] ?? 0), below = Number(m[2] ?? 0);
-    const start = pos.new_line - 1 - above, end = pos.new_line + below;
-    this.applying = n.id;
-    this.say(`Applying the suggestion on ${pos.new_path}…`, cx);
-    cx.notify();
-    cx.spawn(async (cx) => {
-      try {
-        const [now, then] = await Promise.all([gl.fileAt(this.top, pos.new_path, mr.source_branch), gl.raw(this.top, pos.new_path, pos.head_sha)]);
-        const lines = now.text.split("\n");
-        if (lines.slice(start, end).join("\n") !== then.split("\n").slice(start, end).join("\n")) throw new Error("these lines changed since the comment");
-        const next = [...lines.slice(0, start), ...(m[3] === "" ? [] : m[3].split("\n")), ...lines.slice(end)].join("\n");
-        await gl.commitFile(this.top, mr.source_branch, `Apply suggestion from @${n.author?.username ?? "a reviewer"}`, pos.new_path, next, now.lastCommit);
-        if (!isResolved(x)) await gl.resolveDiscussion(this.top, mr.iid, x.id, true).catch(() => null);
-        this.say(`Suggestion applied on ${mr.source_branch}`, cx, "success");
-        await this.loadMr(cx, this.iid);
-      } catch (e) {
-        this.say(`Couldn't apply the suggestion: ${e?.message ?? e}`, cx, "error");
-      } finally {
-        this.applying = null;
         cx.notify();
       }
     });
@@ -3630,7 +3126,7 @@ export default class GitlabReview extends View {
     const from = t.fromRow?.new ?? t.row.new;
     const lines = t.file.rows.filter((row) => row.kind !== "del" && row.kind !== "hunk" && row.new >= from && row.new <= t.row.new).map((row) => row.text);
     const typed = this.draft.value().trimEnd();
-    this.draft.set_value(`${typed ? `${typed}\n\n` : ""}\`\`\`suggestion:-${t.row.new - from}+0\n${lines.join("\n")}\n\`\`\``);
+    this.draft.set_value(`${typed ? `${typed}\n\n` : ""}\`\`\`${this.forge.info.suggestion(t.row.new - from)}\n${lines.join("\n")}\n\`\`\``);
     cx.timer.after(0, () => this.draft.focus());
     cx.notify();
   }
@@ -3643,7 +3139,7 @@ export default class GitlabReview extends View {
     const pos = first.position;
     const resolved = isResolved(x);
     const canEdit = Boolean(this.draftable());
-    const where = pos ? `${pos.new_path ?? pos.old_path}:${pos.new_line ?? pos.old_line}` : null;
+    const where = pos ? `${pos.new_path ?? pos.old_path}:${pos.new_line ?? pos.old_line}${pos.outdated ? " (outdated)" : ""}` : null;
     const by = x.notes.find((n) => n.resolved_by)?.resolved_by;
     const toggle = (cx) => { const next = new Set(this.shownResolved); if (next.has(x.id)) next.delete(x.id); else next.add(x.id); this.shownResolved = next; cx.notify(); };
     const resolvedLine = h_flex().id(`th-fold-${x.id}`).gap(6).items_center().text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.text_color(t.foreground))
@@ -3670,10 +3166,6 @@ export default class GitlabReview extends View {
       .children(notes.slice(1).map((n) => div().px(12).py(10).border_t(1).border_color(t.border).child(this.noteView(t, n, `n-${n.id}`, x))))
       .child(h_flex().px(12).py(8).gap(6).items_center().border_t(1).border_color(t.border)
         .child(div().flex_1())
-        .when(canEdit && Boolean(pos?.new_line) && !resolved && notes.some((n) => SUGGESTION.test(n.body ?? "")), (el) => {
-          const n = notes.find((y) => SUGGESTION.test(y.body ?? ""));
-          return el.child(this.button(t, `th-apply-${x.id}`, this.applying === n.id ? "Applying…" : "Apply suggestion", (cx) => this.applySuggestion(x, n, cx), false, !this.applying));
-        })
         .when(canEdit && Boolean(first.resolvable), (el) => el.child(this.button(t, `th-resolve-${x.id}`, resolved ? "Reopen" : "Resolve", (cx) => this.toggleResolve(x, cx))))
         .when(this.local, (el) => el.child(this.button(t, `th-claude-${x.id}`, `→ ${this.agentName()}`, (cx) => this.sendThreads([x], cx), false, !this.sending)))
         .child(this.button(t, `th-reply-${x.id}`, "Reply / ask", (cx) => this.aim({ kind: "reply", discussionId: x.id, who: who(first.author) }, cx))));
@@ -3846,7 +3338,7 @@ export default class GitlabReview extends View {
       return v_flex().flex_1().min_w(0).h_full().child(head)
         .child(v_flex().flex_1().items_center().justify_center().gap(8).text_color(t.dim)
           .child(file.too_large || file.collapsed ? "This diff is too large to show here" : "No textual change")
-          .when(Boolean(d.mr.web_url), (el) => el.child(this.button(t, "d-web", "Open in browser", (cx) => cx.open_url(`${d.mr.web_url}/diffs`)))));
+          .when(Boolean(d.mr.web_url), (el) => el.child(this.button(t, "d-web", "Open in browser", (cx) => cx.open_url(`${d.mr.web_url}/${this.forge.info.files}`)))));
     }
     const jump = this.jump?.file === file ? this.jump.index : null;
     const start = jump === null ? 0 : Math.max(0, jump - JUMP_ABOVE);
@@ -3958,7 +3450,7 @@ export default class GitlabReview extends View {
       .child(div().flex_1().min_w(0).child(row.text || " "));
   }
 
-  // The comment box: add the text to your review, send the review to the agent or GitLab, or finish it.
+  // The comment box: add the text to your review, send the review to the agent or the forge, or finish it.
   composer(t, d, open = true) {
     const typed = this.draft.value().trim(), empty = !typed;
     const pending = this.local ? this.notes.length : d.drafts.length;
@@ -3967,9 +3459,9 @@ export default class GitlabReview extends View {
     const agent = this.agentName();
     const send = this.local
       ? [[`${agent}  a`, (cx) => this.sendLocal(cx), n > 0 && !busy],
-        this.remote && ["GitLab", (cx) => this.postNotes(cx), n > 0 && !busy]]
+        this.remote && [this.forge.info.name, (cx) => this.postNotes(cx), n > 0 && !busy]]
       : [[`${agent}  ⌥↵`, (cx) => (typed ? this.ask(cx) : this.askAboutReview(cx)), n > 0],
-        ["GitLab", (cx) => (pending ? this.submit(null, cx, typed ? this.draftPayload(typed) : null) : this.post(cx)), n > 0 && !busy]];
+        [this.forge.info.name, (cx) => (pending ? this.submit(null, cx, typed ? this.draftPayload(typed) : null) : this.post(cx)), n > 0 && !busy]];
     const mr = this.closable(), mine = d.approvals?.user_has_approved;
     const review = this.local ? this.remote?.state === "opened" : open;
     const gitlabN = this.local ? d.drafts.length : n;
@@ -3980,9 +3472,9 @@ export default class GitlabReview extends View {
         ? [`Revoke approval${also}`, finish("unapprove"), !busy]
         : [`Approve${also}`, finish("approve"), !busy && d.approvals?.user_can_approve !== false]),
       review && [`Request changes${also}`, finish("changes"), !busy],
-      mr?.state === "opened" && [this.closing ? "Closing…" : this.local ? `Close !${mr.iid}` : "Close", (cx) => this.setMrState("close", cx), !this.closing && !this.sending],
+      mr?.state === "opened" && [this.closing ? "Closing…" : this.local ? `Close ${this.forge.info.sign}${mr.iid}` : "Close", (cx) => this.setMrState("close", cx), !this.closing && !this.sending],
       mr?.state === "opened" && !this.local && this.target === GENERAL && [this.closing ? "Closing…" : "Close with the comment", (cx) => this.setMrState("close", cx, typed), !empty && !this.closing && !this.sending],
-      mr?.state === "closed" && [this.local ? `Reopen !${mr.iid}` : "Reopen", (cx) => this.setMrState("reopen", cx), !this.closing],
+      mr?.state === "closed" && [this.local ? `Reopen ${this.forge.info.sign}${mr.iid}` : "Reopen", (cx) => this.setMrState("reopen", cx), !this.closing],
       pending > 0 && [`Discard the ${pending} pending`, (cx) => this.discard(cx), !busy],
     ].filter(Boolean);
     const dropdown = (name, label, items) => Popup.new(`c-${name}-menu`, this.button(t, `c-${name}`, `${label}  ▾`, (cx) => this.toggleComposerMenu(name, cx), this.composerMenu === name))

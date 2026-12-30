@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const COPIES = ["linear", "gitlab-review", "sentry"].map((m) => join(here, "../mods", m, "agent.js"));
+const COPIES = ["linear", "review", "sentry"].map((m) => join(here, "../mods", m, "agent.js"));
 const { agentArgv, agentName, askArgv } = await import(COPIES[0]);
 
 test("every mod carries the same agent.js", () => {

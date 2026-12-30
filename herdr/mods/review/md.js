@@ -24,3 +24,9 @@ export function gitlabLinks(text, projectUrl, host = "https://gitlab.com") {
     .replace(/(^|[\s(,;:])#(\d+)(?![\w\]])/g, (_m, pre, n) => `${pre}[#${n}](${projectUrl}/-/issues/${n})`)
     .replace(/(^|[\s(,;:])@([A-Za-z0-9][\w.-]*[\w])(?![\w\]])/g, (_m, pre, user) => `${pre}[@${user}](${host}/${user})`));
 }
+
+export function githubLinks(text, projectUrl, host = "https://github.com") {
+  return outsideCode(text, (s) => s
+    .replace(/(^|[\s(,;:])#(\d+)(?![\w\]])/g, (_m, pre, n) => `${pre}[#${n}](${projectUrl}/issues/${n})`)
+    .replace(/(^|[\s(,;:])@([A-Za-z0-9][A-Za-z0-9-]*)(?![\w\]])/g, (_m, pre, user) => `${pre}[@${user}](${host}/${user})`));
+}

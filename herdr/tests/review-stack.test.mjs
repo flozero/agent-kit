@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stackTree } from "../mods/gitlab-review/stack.js";
+import { stackTree } from "../mods/review/stack.js";
 
 const mr = (iid, source, target = "main") => ({ m: { iid, source_branch: source, target_branch: target } });
 const shape = (rows) => rows.map((x) => `${"  ".repeat(x.depth)}${x.m.iid}${x.kids ? `(${x.kids}${x.folded ? " folded" : ""})` : ""}${x.stackedOn ? ` on ${x.stackedOn}` : ""}`);

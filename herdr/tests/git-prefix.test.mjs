@@ -6,7 +6,7 @@ import { execFile } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import * as gitlab from "../mods/gitlab-review/local.js";
+import * as gitlab from "../mods/review/local.js";
 
 const CONFIGS = { mnemonicPrefix: "diff.mnemonicPrefix", noprefix: "diff.noprefix" };
 
@@ -36,7 +36,7 @@ const summary = (files) => files.map((f) => [f.old_path, f.new_path, Boolean(f.d
 const EXPECTED = [["fresh.txt", "fresh.txt", false, true], ["gone.txt", "gone.txt", true, false], ["kept.txt", "kept.txt", false, false]].sort();
 
 for (const [name, key] of Object.entries(CONFIGS)) {
-  test(`gitlab-review: the local changes have their real paths with ${key}`, async () => {
+  test(`review: the local changes have their real paths with ${key}`, async () => {
     const exec = execWith(key);
     const top = await repo(exec);
     try {

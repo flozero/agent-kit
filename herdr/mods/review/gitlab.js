@@ -1,10 +1,10 @@
-import { exec, appHome } from "herdr";
-import * as fs from "fs/promises";
+import { exec } from "herdr";
+import { withBody } from "./cli.js";
 import { position } from "./diff.js";
 import { parsePages } from "./pages.js";
 
-
-const cacheDir = () => `${appHome()}/mods/gitlab-review/.cache`;
+export const info = { name: "GitLab", sign: "!", what: "merge request", short: "MR", pipeline: "Pipeline", pending: "pending on GitLab", files: "diffs",
+  read: (n) => [`glab mr view ${n} --comments`, `glab mr diff ${n}`], suggestion: (above) => `suggestion:-${above}+0` };
 
 // glab renews an expired OAuth token itself, with a refresh token that works once: when calls run at the same time, the
 // first renews it and the others fail with invalid_grant. They are run again once the new token is saved.
@@ -26,17 +26,8 @@ const parsed = (text) => (text.trim() ? JSON.parse(text) : null);
 const get = async (cwd, path) => JSON.parse(await glab(cwd, ["api", path]));
 const all = async (cwd, path) => parsePages(await glab(cwd, ["api", "--paginate", path]));
 
-async function send(cwd, method, path, body = {}) {
-  const dir = cacheDir();
-  await exec("sh", ["-c", 'mkdir -p "$1" && chmod 700 "$1"', "sh", dir]);
-  const file = `${dir}/body-${Date.now()}-${Math.random().toString(36).slice(2)}.json`;
-  await fs.writeFile(file, JSON.stringify(body));
-  try {
-    return parsed(await glab(cwd, ["api", "-X", method, "-H", "Content-Type: application/json", "--input", file, path]));
-  } finally {
-    await exec("rm", ["-f", file]).catch(() => {});
-  }
-}
+const send = (cwd, method, path, body = {}) => withBody(body, async (file) =>
+  parsed(await glab(cwd, ["api", "-X", method, "-H", "Content-Type: application/json", "--input", file, path])));
 
 async function graphql(cwd, query, variables) {
   const args = ["api", "graphql", "-f", `query=${query}`, ...Object.entries(variables).flatMap(([k, v]) => ["-f", `${k}=${v}`])];
@@ -68,14 +59,10 @@ export const lineComment = (cwd, iid, refs, file, row, body, from = null) =>
 
 export const addDraft = (cwd, iid, draft) => send(cwd, "POST", `${mrPath(iid)}/draft_notes`, draft);
 export const deleteDraft = (cwd, iid, id) => send(cwd, "DELETE", `${mrPath(iid)}/draft_notes/${id}`);
-export const publishDrafts = (cwd, iid) => send(cwd, "POST", `${mrPath(iid)}/draft_notes/bulk_publish`);
 
 export const setState = (cwd, iid, event) => send(cwd, "PUT", mrPath(iid), { state_event: event });
 export const raw = (cwd, path, ref) =>
   glab(cwd, ["api", `projects/:id/repository/files/${encodeURIComponent(path)}/raw?ref=${encodeURIComponent(ref)}`]);
-export const setDescription = (cwd, iid, description) => send(cwd, "PUT", mrPath(iid), { description });
-export const approve = (cwd, iid) => send(cwd, "POST", `${mrPath(iid)}/approve`);
-export const unapprove = (cwd, iid) => send(cwd, "POST", `${mrPath(iid)}/unapprove`);
 
 export async function setDraft(cwd, projectPath, iid, draft) {
   const d = await graphql(cwd, `mutation($p: ID!, $i: String!) { mergeRequestSetDraft(input: { projectPath: $p, iid: $i, draft: ${draft ? "true" : "false"} }) { errors } }`,
@@ -84,29 +71,10 @@ export async function setDraft(cwd, projectPath, iid, draft) {
   if (errors.length) throw new Error(errors.join("; "));
 }
 
-export async function setPeople(cwd, projectPath, iid, kind, usernames, mode) {
-  const [mutation, field] = kind === "reviewers" ? ["mergeRequestSetReviewers", "reviewerUsernames"] : ["mergeRequestSetAssignees", "assigneeUsernames"];
-  const d = await graphql(cwd, `mutation($p: ID!, $i: String!) { ${mutation}(input: { projectPath: $p, iid: $i, ${field}: ${JSON.stringify(usernames)}, operationMode: ${mode} }) { errors } }`,
-    { p: projectPath, i: String(iid) });
-  const errors = d[mutation]?.errors ?? [];
-  if (errors.length) throw new Error(errors.join("; "));
-}
 
 export const users = (cwd, search) => get(cwd, `projects/:id/users?per_page=20&search=${encodeURIComponent(search)}`);
 
-export async function requestChanges(cwd, projectPath, iid) {
-  const d = await graphql(cwd, "mutation($p: ID!, $i: String!) { mergeRequestRequestChanges(input: { projectPath: $p, iid: $i }) { errors } }",
-    { p: projectPath, i: String(iid) });
-  const errors = d.mergeRequestRequestChanges?.errors ?? [];
-  if (errors.length) throw new Error(errors.join("; "));
-}
 
-export async function reviewState(cwd, projectPath, iid, username) {
-  const d = await graphql(cwd, "query($p: ID!, $i: String!) { project(fullPath: $p) { mergeRequest(iid: $i) { reviewers { nodes { username mergeRequestInteraction { reviewState } } } } } }",
-    { p: projectPath, i: String(iid) });
-  const nodes = d.project?.mergeRequest?.reviewers?.nodes ?? [];
-  return nodes.find((n) => n.username === username)?.mergeRequestInteraction?.reviewState ?? null;
-}
 
 export async function sidebar(cwd, projectPath, iid) {
   const d = await graphql(cwd, `query($p: ID!, $i: String!) { project(fullPath: $p) { mergeRequest(iid: $i) {
@@ -156,15 +124,7 @@ export async function mrPipeline(cwd, projectPath, iid) {
   return { id: Number(String(pipe.id).split("/").pop()), path: pipe.path, list };
 }
 
-export async function rerequestReview(cwd, projectPath, iid, userId) {
-  const d = await graphql(cwd, "mutation($p: ID!, $i: String!, $u: UserID!) { mergeRequestReviewerRereview(input: { projectPath: $p, iid: $i, userId: $u }) { errors } }",
-    { p: projectPath, i: String(iid), u: userId });
-  const errors = d.mergeRequestReviewerRereview?.errors ?? [];
-  if (errors.length) throw new Error(errors.join("; "));
-}
 
-export const compare = (cwd, from, to) =>
-  get(cwd, `projects/:id/repository/compare?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&straight=true`);
 
 export async function reviewSummary(cwd, projectPath, iids, username) {
   if (!iids.length) return {};
@@ -213,42 +173,28 @@ function stageGroup(group) {
   return g === "success_with_warnings" ? "warning" : g;
 }
 
-export const merged = (cwd, username) =>
-  get(cwd, `projects/:id/merge_requests?state=merged&reviewer_username=${encodeURIComponent(username)}&order_by=merged_at&sort=desc&per_page=30`);
 
 export const commits = (cwd, iid) => all(cwd, `projects/:id/merge_requests/${iid}/commits?per_page=100`);
 export const commitDiff = (cwd, sha) => all(cwd, `projects/:id/repository/commits/${sha}/diff?per_page=100`);
 
 export const resolveDiscussion = (cwd, iid, discussionId, resolved) => send(cwd, "PUT", `${mrPath(iid)}/discussions/${discussionId}`, { resolved });
-export const setTitle = (cwd, iid, title) => send(cwd, "PUT", mrPath(iid), { title });
-export const setLabels = (cwd, iid, add, remove) => send(cwd, "PUT", mrPath(iid), { add_labels: add.join(","), remove_labels: remove.join(",") });
-export const labels = (cwd, search) => get(cwd, `projects/:id/labels?per_page=30&search=${encodeURIComponent(search)}`);
-export const editNote = (cwd, iid, noteId, body) => send(cwd, "PUT", `${mrPath(iid)}/notes/${noteId}`, { body });
-export const deleteNote = (cwd, iid, noteId) => send(cwd, "DELETE", `${mrPath(iid)}/notes/${noteId}`);
+export const editNote = (cwd, iid, note, body) => send(cwd, "PUT", `${mrPath(iid)}/notes/${note.id}`, { body });
+export const deleteNote = (cwd, iid, note) => send(cwd, "DELETE", `${mrPath(iid)}/notes/${note.id}`);
 
-export async function fileAt(cwd, path, ref) {
-  const [f, text] = await Promise.all([get(cwd, `projects/:id/repository/files/${encodeURIComponent(path)}?ref=${encodeURIComponent(ref)}`), raw(cwd, path, ref)]);
-  return { text, lastCommit: f.last_commit_id };
+// Publishes the pending comments, then gives the verdict.
+export async function finish(cwd, projectPath, iid, then, count) {
+  if (count) await send(cwd, "POST", `${mrPath(iid)}/draft_notes/bulk_publish`);
+  try {
+    if (then === "approve") await send(cwd, "POST", `${mrPath(iid)}/approve`);
+    if (then === "unapprove") await send(cwd, "POST", `${mrPath(iid)}/unapprove`);
+    if (then === "changes") {
+      const d = await graphql(cwd, "mutation($p: ID!, $i: String!) { mergeRequestRequestChanges(input: { projectPath: $p, iid: $i }) { errors } }", { p: projectPath, i: String(iid) });
+      const errors = d.mergeRequestRequestChanges?.errors ?? [];
+      if (errors.length) throw new Error(errors.join("; "));
+    }
+  } catch (e) {
+    throw count ? new Error(`the comments are published, then: ${e.message}`) : e;
+  }
 }
 
-export const commitFile = (cwd, branch, message, path, content, lastCommit) =>
-  send(cwd, "POST", "projects/:id/repository/commits", { branch, commit_message: message, actions: [{ action: "update", file_path: path, content, last_commit_id: lastCommit }] });
-
-export async function awards(cwd, projectPath, iid) {
-  const d = await graphql(cwd, `query($p: ID!, $i: String!) { project(fullPath: $p) { mergeRequest(iid: $i) {
-    id awardEmoji { nodes { name emoji user { username } } }
-    notes(first: 100) { nodes { id awardEmoji { nodes { name emoji user { username } } } } }
-  } } }`, { p: projectPath, i: String(iid) });
-  const m = d.project?.mergeRequest;
-  if (!m) return null;
-  const list = (x) => (x?.awardEmoji?.nodes ?? []).map((a) => ({ name: a.name, emoji: a.emoji, username: a.user?.username }));
-  const notes = {};
-  for (const n of m.notes?.nodes ?? []) notes[n.id.split("/").pop()] = list(n);
-  return { mr: list(m), mrId: m.id, notes };
-}
-
-export async function toggleAward(cwd, awardableId, name) {
-  const d = await graphql(cwd, "mutation($a: AwardableID!, $n: String!) { awardEmojiToggle(input: { awardableId: $a, name: $n }) { errors } }", { a: awardableId, n: name });
-  const errors = d.awardEmojiToggle?.errors ?? [];
-  if (errors.length) throw new Error(errors.join("; "));
-}
+export const create = (cwd, base) => glab(cwd, ["mr", "create", "--fill", "--draft", "--yes", "--push", ...(base ? ["--target-branch", base] : [])]);

@@ -28,13 +28,13 @@ function reviewTabs() {
   const out = [];
   for (const s of spaces()) {
     for (const tab of s.tabs) {
-      if ((tab.name.startsWith(LIST) || tab.name.startsWith(BRANCH)) && panes().some((p) => p.tab === tab.id && p.mod === "gitlab-review")) out.push({ space: s, tab });
+      if ((tab.name.startsWith(LIST) || tab.name.startsWith(BRANCH)) && panes().some((p) => p.tab === tab.id && p.mod === "review")) out.push({ space: s, tab });
     }
   }
   return out;
 }
 
-export default class GitlabReviewOpen extends View {
+export default class ReviewOpen extends View {
   init(_props, cx) {
     this.choices = props()?.choices ?? null;
     this.sel = 0;
@@ -46,8 +46,8 @@ export default class GitlabReviewOpen extends View {
       let choices = null;
       try { choices = await this.choicesFor(cwd); } finally { closeOverlay(self); }
       // The dialog is this same mod, so it gets the same overlay id: open it only once this one is closed.
-      if (choices?.length) openOverlay({ mod: "gitlab-review-open", kind: "dialog", width: 480, height: 96 + ROW_H * choices.length, props: { choices } });
-      else notify({ title: "GitLab review", body: cwd ? `No Git repo in ${cwd}, it may have been removed` : "No folder in focus", level: "warning" });
+      if (choices?.length) openOverlay({ mod: "review-open", kind: "dialog", width: 480, height: 96 + ROW_H * choices.length, props: { choices } });
+      else notify({ title: "Review", body: cwd ? `No Git repo in ${cwd}, it may have been removed` : "No folder in focus", level: "warning" });
     });
   }
 
@@ -63,7 +63,7 @@ export default class GitlabReviewOpen extends View {
     const tabNamed = (name) => tabs.find((x) => x.tab.name === name && x.space.active) ?? tabs.find((x) => x.tab.name === name);
     const here = top ? [
       { kind: "branch", title: `Branch ${branch}`, where: base(top), name: `${BRANCH}${base(top)}`, cwd: top },
-      { kind: "list", title: "All merge requests", where: base(repo), name: `${LIST}${base(repo)}`, cwd: top },
+      { kind: "list", title: "All open", where: base(repo), name: `${LIST}${base(repo)}`, cwd: top },
     ].map((c) => {
       const open = tabNamed(c.name);
       return open ? { ...c, space: open.space.id, tab: open.tab.id, where: open.space.active ? c.where : `${c.where} · ${spaceLabel(open.space)}` } : c;
@@ -81,7 +81,7 @@ export default class GitlabReviewOpen extends View {
   choose(c) {
     if (!c) return;
     if (c.tab) this.go(c.space, c.tab);
-    else run("tab.new", { name: c.name, mod: "gitlab-review", props: { cwd: c.cwd, ...(c.kind === "branch" ? { local: true } : {}) } });
+    else run("tab.new", { name: c.name, mod: "review", props: { cwd: c.cwd, ...(c.kind === "branch" ? { local: true } : {}) } });
     closeOverlay(props().overlay);
   }
 
