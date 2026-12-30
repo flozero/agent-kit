@@ -5,7 +5,7 @@
 #   <session-id> | <model> <effort> [| sandboxed] | <context slider> | cached:<n> | <cwd>@<branch> <+adds -dels>
 # The sandbox segment appears only when the session runs sandboxed.
 #
-# Installed by ./install-skills.sh; wire it in ~/.claude/settings.json:
+# Installed by ./install.sh; wire it in ~/.claude/settings.json:
 #   "statusLine": {
 #     "type": "command",
 #     "command": "sh ~/.claude/statusline.sh",

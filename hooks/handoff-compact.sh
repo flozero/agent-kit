@@ -3,7 +3,7 @@
 cat <<'TEXT'
 Write the summary as a handoff: the agent that reads it starts with nothing else. Keep only:
 - Goal: the task in one line, and the Linear issue id or the idea's slug.
-- Where: the step you are in (in a workflow-* skill, its number and skill), what is done, what is in progress.
+- Where: the step you are in (in the build or idea skill, its number and name), what is done, what is in progress.
 - Decisions: each one Florent made, one line each, in his words.
 - Work: the repo, the worktree and branch, the files changed, the merge request links.
 - Next: the exact next action.
