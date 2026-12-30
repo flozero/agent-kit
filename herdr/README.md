@@ -5,8 +5,8 @@ Mods for the [Herdr app](https://herdr.dev). The skills they start agents with a
 ## TL;DR
 
 ```sh
-git clone https://github.com/flozero/herdr-mods.git
-cd herdr-mods
+git clone https://github.com/flozero/agent-kit.git
+cd agent-kit
 ./install.sh
 ./herdr/install-all.sh
 ```

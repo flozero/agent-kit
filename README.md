@@ -1,4 +1,4 @@
-# herdr-mods
+# agent-kit
 
 How Florent works with Claude Code: the skills, and what makes them at home in two terminals.
 
