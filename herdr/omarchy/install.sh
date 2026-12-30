@@ -2,7 +2,7 @@
 # Optional, Omarchy only: frees the Super chords Herdr's mods and its macOS keymap use (bindings.lua here), in
 # your ~/.config/hypr/bindings.lua, between two marker lines. Run it again to update the block; --remove takes it out.
 # It keeps a backup next to the file, reloads Hyprland, and puts the backup back if Hyprland reports an error.
-# Not part of install-all.sh: it changes your Omarchy shortcuts.
+# Not part of install-herdr.sh: it changes your Omarchy shortcuts.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
 dir="${HYPR_DIR:-$HOME/.config/hypr}"

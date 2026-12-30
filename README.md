@@ -4,11 +4,12 @@ How Florent works with Claude Code: the skills, and what makes them at home in t
 
 | Folder | For | |
 | --- | --- | --- |
-| [`skills/`](skills) `hooks/` `statusline/` `florent/` | any terminal | `./install.sh` |
-| [`herdr/`](herdr/README.md) | the [Herdr app](https://herdr.dev) | `./herdr/install-all.sh` |
-| [`rex/`](rex/README.md) | [Rex](https://www.superlogical.com/rex), and its Linux client dinorex | nothing to install |
+| [`skills/`](skills) `hooks/` `statusline/` `florent/` | any terminal | `./install-skills.sh` |
+| [`herdr/`](herdr/README.md) | the [Herdr app](https://herdr.dev) | `./install-herdr.sh` |
+| [`rex/`](rex/README.md) | [Rex](https://www.superlogical.com/rex), and its Linux client dinorex | `./install-rex.sh` |
+| [`excalidraw/`](excalidraw) | the drawing code and MCP server that Herdr and Rex share | comes with both |
 
-Run them again after a `git pull`. A skill you edited in `~/.claude/skills` is kept. The skills this repo shipped before (`sdlc-*`, `workflow-*`) go to `~/.claude/skills-before`, and `./install.sh --undo` brings them back.
+Each one stops if its app is missing. Run them again after a `git pull`. A skill you edited in `~/.claude/skills` is kept. The skills this repo shipped before (`sdlc-*`, `workflow-*`) go to `~/.claude/skills-before`, and `./install-skills.sh --undo` brings them back.
 
 ## Skills
 
@@ -56,7 +57,7 @@ One line, from what Claude Code sends the status line, with `jq`, `awk` and `git
 abcdef12 | Opus 5 (1M) medium | ━━●─────── 23% | cached:1.4M | ~/dev/app@my-branch +42 -7
 ```
 
-The session id's first 8 characters, the model and effort, `sandboxed` in red when the session is (from `IS_SANDBOX` or `CLAUDE_CODE_SANDBOXED`: the status line's input has no sandbox field), the context filled out of the model's real window (1M too, not 200k), the cached tokens, and the folder, branch (or short SHA) and its staged and unstaged `+adds -dels`. A segment with nothing to show is left out. Without `jq` it prints an empty line. Edit `~/.claude/statusline.sh` to drop, reorder or add a segment: the next `./install.sh` puts this one back.
+The session id's first 8 characters, the model and effort, `sandboxed` in red when the session is (from `IS_SANDBOX` or `CLAUDE_CODE_SANDBOXED`: the status line's input has no sandbox field), the context filled out of the model's real window (1M too, not 200k), the cached tokens, and the folder, branch (or short SHA) and its staged and unstaged `+adds -dels`. A segment with nothing to show is left out. Without `jq` it prints an empty line. Edit `~/.claude/statusline.sh` to drop, reorder or add a segment: the next `./install-skills.sh` puts this one back.
 
 ## Tests
 

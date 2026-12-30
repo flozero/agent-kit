@@ -4,6 +4,7 @@
 # them back and removes the current ones.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd)
+command -v claude >/dev/null 2>&1 || { echo "Claude Code is not installed: https://claude.com/claude-code" >&2; exit 1; }
 claude="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 skills="$claude/skills"
 old="$claude/skills-before"

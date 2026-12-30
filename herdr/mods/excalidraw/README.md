@@ -9,7 +9,7 @@ An Excalidraw canvas beside the terminal. Drawings are kept per project in `~/.h
 Add the MCP server to your agent, for Claude:
 
 ```sh
-claude mcp add -s user excalidraw -- node ~/.config/herdr-app/mods/excalidraw/mcp/server.mjs
+claude mcp add -s user excalidraw -- node "$PWD/excalidraw/server.mjs"  # from the root of agent-kit; ./install-rex.sh does it too
 ```
 
 It runs over stdio (no network port) and has eight tools: `open_canvas`, `read_canvas`, `draw`, `update_shape`, `delete_shapes`, `clear_canvas`, `set_view`, which moves what you see (fit shapes or the whole drawing, center on a point, zoom in or out, pan), and `export_png`, which saves the drawing as a PNG (plain strokes, through `rsvg-convert` from `brew install librsvg`) for a merge request.

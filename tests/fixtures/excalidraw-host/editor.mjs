@@ -22,7 +22,7 @@ Object.defineProperty(globalThis, "localStorage", {
   value: { getItem: (k) => (store.has(k) ? store.get(k) : null), setItem: (k, v) => store.set(k, String(v)), removeItem: (k) => store.delete(k), clear: () => store.clear() },
 });
 
-const { default: Excalidraw } = await import(pathToFileURL(join(here, "../../../mods/excalidraw/main.js")).href);
+const { default: Excalidraw } = await import(pathToFileURL(join(here, "../../../herdr/mods/excalidraw/main.js")).href);
 
 export { host };
 

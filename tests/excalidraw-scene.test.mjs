@@ -3,10 +3,10 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
-import { draw, textSize, blankDocument } from "../mods/excalidraw/mcp/scene.mjs";
-import { lineWidth } from "../mods/excalidraw/mcp/metrics.mjs";
+import { draw, textSize, blankDocument } from "../excalidraw/scene.mjs";
+import { lineWidth } from "../excalidraw/metrics.mjs";
 
-const mod = join(dirname(fileURLToPath(import.meta.url)), "../mods/excalidraw");
+const mod = join(dirname(fileURLToPath(import.meta.url)), "../herdr/mods/excalidraw");
 
 test("lineWidth is Excalifont's, not a flat 0.6 em per character", () => {
   // Measured on fonts/Excalifont-Regular.ttf.
@@ -64,8 +64,8 @@ test("paths are drawn at the canvas zoom only: Herdr zooms a path's lengths itse
 });
 
 test("export: the shapes, arrows and labels as SVG, a label on an arrow over a plate", async () => {
-  const { toSvg } = await import("../mods/excalidraw/mcp/svg.mjs");
-  const S = await import("../mods/excalidraw/mcp/scene.mjs");
+  const { toSvg } = await import("../excalidraw/svg.mjs");
+  const S = await import("../excalidraw/scene.mjs");
   const doc = S.blankDocument();
   const r = S.draw([], [{ type: "rectangle", id: "a", x: 0, y: 0, text: "A <b>" }, { type: "diamond", id: "b", x: 300, y: 0, text: "B" },
     { type: "arrow", from: "a", to: "b", text: "yes", dashed: true }]);
@@ -80,7 +80,7 @@ test("export: the shapes, arrows and labels as SVG, a label on an arrow over a p
 });
 
 test("draw takes every style of excalidraw.com's panel", async () => {
-  const S = await import("../mods/excalidraw/mcp/scene.mjs");
+  const S = await import("../excalidraw/scene.mjs");
   const { elements } = S.draw([], [
     { type: "rectangle", id: "a", x: 0, y: 0, fill: "#a5d8ff", fillStyle: "cross-hatch", strokeWidth: 4, strokeStyle: "dotted", roughness: 0, opacity: 60, edges: "sharp", text: "A", fontFamily: "code" },
     { type: "rectangle", id: "b", x: 400, y: 0 },
@@ -97,7 +97,7 @@ test("draw takes every style of excalidraw.com's panel", async () => {
 });
 
 test("update_shape restyles, turns heads around, bends and rewires an arrow", async () => {
-  const S = await import("../mods/excalidraw/mcp/scene.mjs");
+  const S = await import("../excalidraw/scene.mjs");
   let { elements } = S.draw([], [
     { type: "rectangle", id: "a", x: 0, y: 0 }, { type: "rectangle", id: "b", x: 400, y: 0 }, { type: "rectangle", id: "c", x: 400, y: 300 },
     { type: "arrow", id: "ab", from: "a", to: "b", text: "calls" },
@@ -123,7 +123,7 @@ test("update_shape restyles, turns heads around, bends and rewires an arrow", as
 });
 
 test("read_canvas names the styles the person changed, as draw takes them", async () => {
-  const S = await import("../mods/excalidraw/mcp/scene.mjs");
+  const S = await import("../excalidraw/scene.mjs");
   const { elements } = S.draw([], [{ type: "rectangle", id: "a", x: 0, y: 0, text: "A" }, { type: "rectangle", id: "b", x: 300, y: 0 }, { type: "arrow", id: "ab", from: "a", to: "b" }]);
   const before = S.summarize(elements);
   assert.deepEqual(Object.keys(before.find((e) => e.id === "ab")).sort(), ["from", "height", "id", "to", "type", "width", "x", "y"], "defaults are not listed");
@@ -140,8 +140,8 @@ test("read_canvas names the styles the person changed, as draw takes them", asyn
 });
 
 test("export draws every arrowhead kind, hachure fills and opacity", async () => {
-  const { toSvg } = await import("../mods/excalidraw/mcp/svg.mjs");
-  const S = await import("../mods/excalidraw/mcp/scene.mjs");
+  const { toSvg } = await import("../excalidraw/svg.mjs");
+  const S = await import("../excalidraw/scene.mjs");
   const doc = S.blankDocument();
   doc.elements = S.draw([], [
     { type: "rectangle", id: "a", x: 0, y: 0, fill: "#ffc9c9", fillStyle: "hachure", opacity: 50 },
@@ -157,7 +157,7 @@ test("export draws every arrowhead kind, hachure fills and opacity", async () =>
 });
 
 test("what the MCP draws opens in the editor, and the editor's changes read back", async () => {
-  const S = await import("../mods/excalidraw/mcp/scene.mjs");
+  const S = await import("../excalidraw/scene.mjs");
   const { openEditor } = await import("./fixtures/excalidraw-host/editor.mjs");
   const { elements } = S.draw([], [
     { type: "rectangle", id: "a", x: 0, y: 0, text: "api" }, { type: "rectangle", id: "b", x: 400, y: 200, text: "db" },

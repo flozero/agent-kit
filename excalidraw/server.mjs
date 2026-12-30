@@ -12,7 +12,7 @@ import { viewFiles, planView, boundsOf, outside, describeView } from "./view.mjs
 
 // In a Rex terminal the drawing shows in a pane of its own (rex/excalidraw), else in the Herdr mod.
 const REX_BLOCK = process.env.REX_BLOCK;
-const REX_VIEW = fileURLToPath(new URL("../../../../rex/excalidraw/view.mjs", import.meta.url));
+const REX_VIEW = fileURLToPath(new URL("../rex/excalidraw/view.mjs", import.meta.url));
 
 const INSTRUCTIONS = `A live Excalidraw canvas beside this terminal. open_canvas first: it shows the drawing next to you and the person sees every change as you make it. A named drawing is kept in ~/.herdr/drawings/<project>/, the project being this repository (its worktrees share it) or the current folder.
 Coordinates are pixels, x to the right and y down. Shapes default to 160x80; leave about 80px between shapes and lay them out on a grid.

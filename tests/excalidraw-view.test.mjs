@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { draw, blankDocument } from "../mods/excalidraw/mcp/scene.mjs";
-import { viewFiles, boundsOf, planView, outside } from "../mods/excalidraw/mcp/view.mjs";
+import { draw, blankDocument } from "../excalidraw/scene.mjs";
+import { viewFiles, boundsOf, planView, outside } from "../excalidraw/view.mjs";
 
 const { elements } = draw(blankDocument().elements, [
   { id: "api", type: "rectangle", x: 100, y: 100, width: 160, height: 80, text: "API" },

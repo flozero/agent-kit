@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { draw } from "../../herdr/mods/excalidraw/mcp/scene.mjs";
+import { draw } from "../../excalidraw/scene.mjs";
 import { boundsOf, comment, fit, readInput, shapeAt } from "../excalidraw/view.mjs";
 
 const { elements } = draw([], [

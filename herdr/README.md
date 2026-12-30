@@ -1,14 +1,14 @@
 # Herdr mods
 
-Mods for the [Herdr app](https://herdr.dev). The skills they start agents with are in [`skills/`](../skills) and install with `../install.sh`.
+Mods for the [Herdr app](https://herdr.dev). The skills they start agents with are in [`skills/`](../skills) and install with `../install-skills.sh`.
 
 ## TL;DR
 
 ```sh
 git clone https://github.com/flozero/agent-kit.git
 cd agent-kit
-./install.sh
-./herdr/install-all.sh
+./install-skills.sh
+./install-herdr.sh
 ```
 
 Then, once: `cmd-alt-p` (`ctrl-alt-p` on Linux) and click **Use the my-main layout**. The worktree mods only work in that layout (see [worktree](mods/worktree-new/README.md)).
@@ -23,7 +23,7 @@ It frees: Full screen, Switch input language (both), Toggle scratchpad, Calendar
 
 ### Herdr's own shortcuts
 
-`./install-herdr.sh` (Linux only, `install-all.sh` runs it) gives Herdr the macOS keymap, with cmd = Super, from `keys/herdr.linux.json`: `cmd-d` / `cmd-shift-d` split right / down, `cmd-t` new tab (`ctrl-shift-w` closes one: `Super + W` is Omarchy's close window, as is `Super + Q`), `ctrl-1..9` a space (it moves Linux's own `ctrl-1..9` from tabs to spaces, unless you changed them), `cmd-n` new space, `cmd-shift-[` / `]` previous / next tab, `cmd-alt-[` / `]` previous / next space, `cmd-[` / `]` previous / next agent, `cmd-alt-arrows` go to a pane, `cmd-shift-enter` zoom the pane, `cmd-shift-w` close it, `cmd-p` the picker, `cmd-b` the sidebar, `cmd-shift-l` the layout, `cmd-f` search in a terminal. Linux's own keys keep working next to them.
+`./install-keys.sh` (Linux only, `../install-herdr.sh` runs it) gives Herdr the macOS keymap, with cmd = Super, from `keys/herdr.linux.json`: `cmd-d` / `cmd-shift-d` split right / down, `cmd-t` new tab (`ctrl-shift-w` closes one: `Super + W` is Omarchy's close window, as is `Super + Q`), `ctrl-1..9` a space (it moves Linux's own `ctrl-1..9` from tabs to spaces, unless you changed them), `cmd-n` new space, `cmd-shift-[` / `]` previous / next tab, `cmd-alt-[` / `]` previous / next space, `cmd-[` / `]` previous / next agent, `cmd-alt-arrows` go to a pane, `cmd-shift-enter` zoom the pane, `cmd-shift-w` close it, `cmd-p` the picker, `cmd-b` the sidebar, `cmd-shift-l` the layout, `cmd-f` search in a terminal. Linux's own keys keep working next to them.
 
 ### When Omarchy replaces Herdr's keys
 
@@ -34,7 +34,7 @@ Left to the Linux keys, because Linux has one that everyone knows or because Oma
 ## Update
 
 ```sh
-git pull && ./install.sh && ./herdr/install-all.sh
+git pull && ./install-skills.sh && ./install-herdr.sh
 ```
 
 Herdr loads the mods from `~/.config/herdr-app/mods/`, not from this repository, so a `git pull` alone changes nothing: the `install-*.sh` scripts copy them over. No restart is needed: Herdr reloads a mod as soon as its files change. A tab that looks stuck after an update (loading forever), close it and open it again. Your `config.json` files and keys are kept.

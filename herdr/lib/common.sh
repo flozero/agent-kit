@@ -1,8 +1,9 @@
 here=$(cd "$(dirname "$0")" && pwd)
 dest="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 
+# -L: excalidraw/mcp is a link to the code it shares with Rex.
 copy_mod() {
-  rsync -a --exclude=config.json --exclude=.cache --exclude=gpui-kit.d.ts --exclude=jsconfig.json "$here/mods/$1/" "$dest/mods/$1/"
+  rsync -aL --exclude=config.json --exclude=.cache --exclude=gpui-kit.d.ts --exclude=jsconfig.json "$here/mods/$1/" "$dest/mods/$1/"
 }
 
 merge_keys() {

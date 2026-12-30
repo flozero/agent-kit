@@ -6,8 +6,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-import { summarize } from "../../herdr/mods/excalidraw/mcp/scene.mjs";
-import { toSvg } from "../../herdr/mods/excalidraw/mcp/svg.mjs";
+import { summarize } from "../../excalidraw/scene.mjs";
+import { toSvg } from "../../excalidraw/svg.mjs";
 import { send } from "../../skills/build/session.mjs";
 
 const BOTTOM = 2;
